@@ -27,6 +27,7 @@ DEFAULTS = {
     "scene_cut": 0.35,          # colour jump (0..1) that counts as a scene change -> fade 4x faster
     "spread": 0.45,             # spatial blur between Ambilight zones (screen half-widths)
     "brightness": 1.0,
+    "white_brightness": None,   # brightness for white/grey (None = same as brightness; e.g. 0.3 dims whites only)
     "saturation": 1.0,          # >1 more vivid, <1 more pastel
     "gamma": 1.0,
     "source": "auto",           # auto | processed | measured
@@ -201,7 +202,12 @@ def adjust(c, cfg):
     if cfg["saturation"] != 1.0:
         y = 0.2126 * r + 0.7152 * g + 0.0722 * b
         r, g, b = (y + (x - y) * cfg["saturation"] for x in (r, g, b))
-    return tuple(max(0.0, min(1.0, x)) ** cfg["gamma"] * cfg["brightness"] for x in (r, g, b))
+    r, g, b = (max(0.0, min(1.0, x)) ** cfg["gamma"] for x in (r, g, b))
+    wb = cfg["brightness"] if cfg.get("white_brightness") is None else cfg["white_brightness"]
+    hi = max(r, g, b)
+    w = min(r, g, b) / hi if hi > 0 else 0.0
+    gain = cfg["brightness"] * (1.0 - w) + wb * w
+    return (r * gain, g * gain, b * gain)
 
 
 # ---------------------------------------------------------------- colour source

@@ -66,6 +66,14 @@ class Bridge:
         self.ip, self.app_key, self.client_key = ip, app_key, client_key
         self.conn = None
 
+    def close(self):
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+            self.conn = None
+
     def _req(self, method, path, body=None):
         for attempt in (0, 1):
             try:
@@ -78,7 +86,7 @@ class Bridge:
                 r = self.conn.getresponse()
                 return r.status, json.loads(r.read() or b"null")
             except (http.client.HTTPException, OSError):
-                self.conn = None
+                self.close()
                 if attempt:
                     raise
 
@@ -121,14 +129,34 @@ def _find_libssl():
     for pat in ("/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
                 "/usr/lib/x86_64-linux-gnu/libssl.so.3", "/usr/lib/aarch64-linux-gnu/libssl.so.3"):
         cands += glob.glob(pat)
+    if sys.platform == "win32":
+        for d in (os.path.join(sys.base_prefix, "DLLs"), sys.base_prefix,
+                  os.path.join(sys.prefix, "Library", "bin"), os.path.dirname(sys.executable)):
+            for pat in ("libssl-3*.dll", "libssl-1_1*.dll"):
+                cands += sorted(glob.glob(os.path.join(d, pat)), reverse=True)
+        for name in ("libssl-3-x64", "libssl-3", "libssl-1_1-x64", "libssl-1_1"):
+            p = ctypes.util.find_library(name)
+            if p:
+                cands.append(p)
     p = ctypes.util.find_library("ssl")
     if p:
         cands.append(p)
     for c in cands:
         try:
+            crypto = None
+            cp = os.path.join(os.path.dirname(c), os.path.basename(c).replace("libssl", "libcrypto"))
+            if cp != c and os.path.exists(cp):
+                crypto = ctypes.CDLL(cp)
             lib = ctypes.CDLL(c)
             lib.DTLS_client_method  # OpenSSL >= 1.1
-            return lib
+            if not hasattr(lib, "BIO_new_dgram"):
+                if crypto is None:
+                    p_cr = ctypes.util.find_library("crypto")
+                    if p_cr:
+                        crypto = ctypes.CDLL(p_cr)
+                crypto.BIO_new_dgram
+                return lib, crypto
+            return lib, lib
         except (OSError, AttributeError):
             continue
     raise RuntimeError("OpenSSL 3 (libssl) not found. macOS: brew install openssl@3")
@@ -140,15 +168,17 @@ PSK_CB = ctypes.CFUNCTYPE(ctypes.c_uint, ctypes.c_void_p, ctypes.c_char_p, ctype
 
 class DTLSClient:
     def __init__(self, ip, identity, psk_hex, port=2100):
-        L = self.L = _find_libssl()
+        L, C = _find_libssl()
+        self.L, self.C = L, C
         vp = ctypes.c_void_p
         L.DTLS_client_method.restype = vp
         L.SSL_CTX_new.restype = vp; L.SSL_CTX_new.argtypes = [vp]
-        L.SSL_CTX_ctrl.argtypes = [vp, ctypes.c_int, ctypes.c_long, vp]
+        L.SSL_CTX_ctrl.restype = ctypes.c_long; L.SSL_CTX_ctrl.argtypes = [vp, ctypes.c_int, ctypes.c_long, vp]
         L.SSL_CTX_set_cipher_list.argtypes = [vp, ctypes.c_char_p]
         L.SSL_CTX_set_psk_client_callback.argtypes = [vp, PSK_CB]
         L.SSL_new.restype = vp; L.SSL_new.argtypes = [vp]
-        L.BIO_new_dgram.restype = vp; L.BIO_new_dgram.argtypes = [ctypes.c_int, ctypes.c_int]
+        C.BIO_new_dgram.restype = vp; C.BIO_new_dgram.argtypes = [ctypes.c_int, ctypes.c_int]
+        C.BIO_ctrl.restype = ctypes.c_long; C.BIO_ctrl.argtypes = [vp, ctypes.c_int, ctypes.c_long, vp]
         L.SSL_set_bio.argtypes = [vp, vp, vp]
         L.SSL_connect.argtypes = [vp]
         L.SSL_get_error.argtypes = [vp, ctypes.c_int]
@@ -173,12 +203,16 @@ class DTLSClient:
             raise RuntimeError("cipher not available")
         L.SSL_CTX_set_psk_client_callback(self.ctx, self._cb)
 
+        addr = socket.gethostbyname(ip)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         # keep the socket blocking: Python's settimeout() makes the fd non-blocking, which breaks SSL_connect
-        self.sock.connect((ip, port))
+        self.sock.connect((addr, port))
         self.ssl = L.SSL_new(self.ctx)
-        bio = L.BIO_new_dgram(self.sock.fileno(), 0)  # BIO_NOCLOSE
-        # BIO_ctrl_dgram_set_connected is not needed for a connect()ed socket
+        bio = C.BIO_new_dgram(self.sock.fileno(), 0)  # BIO_NOCLOSE
+        # BIO_ctrl_dgram_set_connected is not needed for a connect()ed socket on POSIX, but Winsock requires it
+        if sys.platform == "win32":
+            peer = struct.pack("=H", socket.AF_INET) + struct.pack("!H4s8x", port, socket.inet_aton(addr))
+            C.BIO_ctrl(bio, 32, 0, ctypes.create_string_buffer(peer))  # BIO_CTRL_DGRAM_SET_CONNECTED
         L.SSL_set_bio(self.ssl, bio, bio)
         rc = L.SSL_connect(self.ssl)
         if rc != 1:
@@ -207,13 +241,17 @@ class EntertainmentStream:
 
     def start(self):
         s, r = self.bridge.put("entertainment_configuration/" + self.config_id, {"action": "start"})
+        self.bridge.close()  # free the bridge's HTTPS slot while streaming via UDP/DTLS
         if s != 200:
             raise RuntimeError(f"start streaming failed: {s} {r}")
         time.sleep(0.2)
         try:
             self.dtls = DTLSClient(self.bridge.ip, self.bridge.app_key, self.bridge.client_key)
         except Exception:
-            self.bridge.put("entertainment_configuration/" + self.config_id, {"action": "stop"})
+            try:
+                self.bridge.put("entertainment_configuration/" + self.config_id, {"action": "stop"})
+            finally:
+                self.bridge.close()
             raise
 
     def send(self, channels):
@@ -232,7 +270,10 @@ class EntertainmentStream:
             if self.dtls:
                 self.dtls.close()
         finally:
-            self.bridge.put("entertainment_configuration/" + self.config_id, {"action": "stop"})
+            try:
+                self.bridge.put("entertainment_configuration/" + self.config_id, {"action": "stop"})
+            finally:
+                self.bridge.close()
 
 
 if __name__ == "__main__":
