@@ -22,7 +22,9 @@ android {
             // 1. CI provides a keystore via env vars; 2. local fork can use keystore.properties; 3. fallback to debug key.
             val ksEnv = System.getenv("SIGNING_KEYSTORE")
             val propFile = rootProject.file("keystore.properties")
-            val props = Properties().apply { if (propFile.exists()) propFile.inputStream().use(::load) }
+            val props = Properties().apply {
+                if (propFile.exists()) propFile.readText(Charsets.UTF_8).removePrefix("\uFEFF").reader().use(::load)
+            }
             val ksProp = props.getProperty("storeFile")?.let { rootProject.file(it) }
             if (ksEnv != null && file(ksEnv).exists()) {
                 storeFile = file(ksEnv)

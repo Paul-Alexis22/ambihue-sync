@@ -183,10 +183,10 @@ class Hue(val ip: String, var appKey: String? = null) {
             val nsd = ctx.getSystemService(Context.NSD_SERVICE) as NsdManager
             val latch = CountDownLatch(1)
             val resolving = java.util.concurrent.atomic.AtomicBoolean(false)
-            @Volatile var found: String? = null
+            val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onServiceFound(s: NsdServiceInfo) {
-                    if (found != null || !resolving.compareAndSet(false, true)) return
+                    if (found.get() != null || !resolving.compareAndSet(false, true)) return
                     @Suppress("DEPRECATION")
                     nsd.resolveService(s, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(si: NsdServiceInfo, e: Int) {
@@ -197,7 +197,7 @@ class Hue(val ip: String, var appKey: String? = null) {
                             val addrs = if (android.os.Build.VERSION.SDK_INT >= 34) si.hostAddresses else listOfNotNull(si.host)
                             val best = addrs.firstOrNull { it is java.net.Inet4Address } ?: addrs.firstOrNull()
                             val h = best?.hostAddress?.substringBefore('%')
-                            if (h != null && found == null) { found = h; latch.countDown() }
+                            if (h != null && found.compareAndSet(null, h)) latch.countDown()
                             resolving.set(false)
                         }
                     })
@@ -215,7 +215,7 @@ class Hue(val ip: String, var appKey: String? = null) {
             } finally {
                 lock.release()
             }
-            if (found != null) return found
+            found.get()?.let { return it }
             return runCatching {
                 JSONArray(URL("https://discovery.meethue.com").readText()).getJSONObject(0).getString("internalipaddress")
             }.getOrNull()
