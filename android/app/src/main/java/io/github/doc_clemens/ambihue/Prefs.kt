@@ -29,15 +29,19 @@ class Prefs(ctx: Context) {
         get() = if (p.contains("tv_width_cm")) p.getInt("tv_width_cm", 122) else TvInfo.diagonalInch?.let { TvInfo.widthCm(it) } ?: 122
         set(v) { if (v <= 0) p.edit().remove("tv_width_cm").apply() else p.edit().putInt("tv_width_cm", v).apply() }
     val tvWidthAuto get() = !p.contains("tv_width_cm") && TvInfo.diagonalInch != null
+    /** Optional LED indexing flips for 3/4-sided Ambilight chassis variations (default false = 2025 OLED + clockwise bottom). */
+    var flipRight: Boolean get() = p.getBoolean("flip_right", false); set(v) = p.edit().putBoolean("flip_right", v).apply()
+    var flipBottom: Boolean get() = p.getBoolean("flip_bottom", false); set(v) = p.edit().putBoolean("flip_bottom", v).apply()
 
     /** per light name: {"lengthCm":200,"fade":true} for strips wider than the TV */
     var lights: JSONObject
         get() = runCatching { JSONObject(p.getString("lights", "{}")!!) }.getOrDefault(JSONObject())
         set(v) = p.edit().putString("lights", v.toString()).apply()
 
-    /** Secret in the QR code; the phone page needs it for every API call. */
+    /** Secret in the QR code (128-bit CSPRNG); the phone page needs it for every API call. */
     val webToken: String
-        get() = p.getString("web_token", null) ?: java.util.UUID.randomUUID().toString().replace("-", "").take(20)
+        get() = p.getString("web_token", null) ?: ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
             .also { p.edit().putString("web_token", it).apply() }
 
     fun resetPairing() = p.edit().remove("tv_user").remove("tv_pass").remove("bridge_ip").remove("app_key")

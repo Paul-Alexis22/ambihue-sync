@@ -433,8 +433,16 @@ async function lightsForm(wizard) {
     <div class="row"><div class="grow">${T("Bildschirmgröße", "Screen size")}
       <small>${tv.auto ? esc((tv.model || "").split("/")[0]) + " · " + T("erkannt", "detected") : T("bitte eintragen", "please enter")}</small></div>
       <input id="inch" class="short" type="number" inputmode="numeric" min="20" max="120" value="${Math.round(S.tvWidthCm / 2.214)}"> ″</div>
+    ${wizard ? "" : `<div class="row"><div class="grow">${T("Rechten Rand umkehren", "Invert right edge")}
+      <small>${T("Falls oben/unten rechts vertauscht sind", "If top/bottom are swapped on the right")}</small></div>
+      <label class="switch"><input id="flipRight" type="checkbox" ${S.flipRight ? "checked" : ""}><span></span></label></div>
+    ${S.hasBottom === false ? "" : `<div class="row"><div class="grow">${T("Unteren Rand umkehren", "Invert bottom edge")}
+      <small>${T("4-seitiges Ambilight: falls links/rechts unten vertauscht sind", "4-sided Ambilight: if left/right are swapped at the bottom")}</small></div>
+      <label class="switch"><input id="flipBottom" type="checkbox" ${S.flipBottom ? "checked" : ""}><span></span></label></div>`}`}
   </div>
   <button class="btn" id="save">${wizard ? T("Weiter", "Continue") : T("Fertig", "Done")}</button>`);
+  on("flipRight", "change", e => api("settings", { flipRight: e.target.checked }));
+  on("flipBottom", "change", e => api("settings", { flipBottom: e.target.checked }));
   on("save", "click", async () => {
     const inch = +document.getElementById("inch").value;
     if (inch >= 20 && inch <= 120) await api("settings", { tvWidthCm: tv.inch === inch ? 0 : Math.round(inch * 2.214) });

@@ -177,12 +177,13 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val names = out.names
         knownLights.set(names.values.distinct())
         val topo = tv.topology() ?: throw IllegalStateException("TV not reachable")
+        hasBottom = topo.optInt("bottom") > 0
         val strips = runCatching { Strips.candidates(hue, area) }.getOrDefault(emptyList())
         fun mappers(): Pair<Mapper, Pair<Mapper, Map<Int, Pair<String, Int>>>> {
             val lights = Strips.effective(prefs.lights, strips)
             val (pc, pids) = pointChannels(out.gradients.keys, lights)
-            return Mapper(topo, area.channels, names, lights, prefs.tvWidthCm) to
-                (Mapper(topo, pc, emptyMap(), org.json.JSONObject(), prefs.tvWidthCm) to pids)
+            return Mapper(topo, area.channels, names, lights, prefs.tvWidthCm, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to
+                (Mapper(topo, pc, emptyMap(), org.json.JSONObject(), prefs.tvWidthCm, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to pids)
         }
         var (mapper, pm) = mappers()
         configChanged = false
@@ -247,6 +248,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         } finally {
             active.set(false)
             reader.interrupt()
+            runCatching { reader.join(500) }
             out.stop()
             status.set(Status.IDLE)
         }
@@ -257,6 +259,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     companion object {
         /** Whether the entertainment area contains a gradient light strip (null until known). */
         @Volatile var hasGradient: Boolean? = null
+        /** Whether the TV topology reports bottom Ambilight LEDs (4-sided Ambilight, null until known). */
+        @Volatile var hasBottom: Boolean? = null
         const val TAG = "AmbiHue"
         val status = AtomicReference(Status.IDLE)
         val lastError = AtomicReference("")
@@ -280,6 +284,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
+        if (i.action != Intent.ACTION_BOOT_COMPLETED && i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         if (Prefs(c).mode != "off") runCatching { SyncService.start(c) }
     }
 }

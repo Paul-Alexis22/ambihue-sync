@@ -27,8 +27,11 @@ class Hue(val ip: String, var appKey: String? = null) {
 
     data class Resp(val code: Int, val body: String)
 
+    private val cleanIp: String = ip.trim().substringBefore('%').removeSurrounding("[", "]")
+    private fun hostForUrl(): String = if (':' in cleanIp) "[$cleanIp]" else cleanIp
+
     fun req(method: String, path: String, body: String? = null): Resp {
-        val c = URL("https://$ip$path").openConnection() as HttpsURLConnection
+        val c = URL("https://${hostForUrl()}$path").openConnection() as HttpsURLConnection
         c.sslSocketFactory = Net.sslFactory
         c.hostnameVerifier = Net.anyHost
         c.connectTimeout = 4000; c.readTimeout = 4000
@@ -179,16 +182,23 @@ class Hue(val ip: String, var appKey: String? = null) {
             val lock = wifi.createMulticastLock("ambihue").apply { setReferenceCounted(false); acquire() }
             val nsd = ctx.getSystemService(Context.NSD_SERVICE) as NsdManager
             val latch = CountDownLatch(1)
-            var found: String? = null
+            val resolving = java.util.concurrent.atomic.AtomicBoolean(false)
+            @Volatile var found: String? = null
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onServiceFound(s: NsdServiceInfo) {
+                    if (found != null || !resolving.compareAndSet(false, true)) return
                     @Suppress("DEPRECATION")
                     nsd.resolveService(s, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(si: NsdServiceInfo, e: Int) {}
+                        override fun onResolveFailed(si: NsdServiceInfo, e: Int) {
+                            resolving.set(false)
+                        }
                         override fun onServiceResolved(si: NsdServiceInfo) {
                             @Suppress("DEPRECATION")
-                            val h = si.host?.hostAddress
+                            val addrs = if (android.os.Build.VERSION.SDK_INT >= 34) si.hostAddresses else listOfNotNull(si.host)
+                            val best = addrs.firstOrNull { it is java.net.Inet4Address } ?: addrs.firstOrNull()
+                            val h = best?.hostAddress?.substringBefore('%')
                             if (h != null && found == null) { found = h; latch.countDown() }
+                            resolving.set(false)
                         }
                     })
                 }
@@ -224,19 +234,24 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
     fun start() {
         snapshot = runCatching { hue.snapshot(area) }.getOrNull()
         val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"))
-        if (r.code != 200) throw IllegalStateException("start streaming: ${r.code} ${r.body}")
+        if (r.code !in 200..299) throw IllegalStateException("start streaming: ${r.code} ${r.body}")
         Thread.sleep(200)
-        val psk = clientKeyHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val psk = clientKeyHex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val crypto = BcTlsCrypto(SecureRandom())
         val client = object : PSKTlsClient(crypto, BasicTlsPSKIdentity(hue.appKey!!, psk)) {
             override fun getSupportedVersions(): Array<ProtocolVersion> = ProtocolVersion.DTLSv12.only()
-            override fun getSupportedCipherSuites(): IntArray = intArrayOf(CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256)
+            override fun getSupportedCipherSuites(): IntArray = intArrayOf(
+                CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256,
+                CipherSuite.TLS_PSK_WITH_AES_256_GCM_SHA384,
+                CipherSuite.TLS_PSK_WITH_AES_128_CBC_SHA256
+            )
         }
         // the bridge opens its DTLS port a moment after "start" – retry the handshake a few times
         var last: Exception? = null
+        val targetHost = hue.ip.trim().substringBefore('%').removeSurrounding("[", "]")
         for (attempt in 0 until 4) {
             val s = DatagramSocket()
-            s.connect(InetAddress.getByName(hue.ip), 2100)
+            s.connect(InetAddress.getByName(targetHost), 2100)
             s.soTimeout = 5000
             try {
                 dtls = DTLSClientProtocol().connect(client, UDPTransport(s, 1400))

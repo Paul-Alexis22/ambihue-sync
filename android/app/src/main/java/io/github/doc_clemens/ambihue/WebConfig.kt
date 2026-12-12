@@ -60,22 +60,29 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
             if (l.isEmpty()) break
             if (':' in l) headers[l.substringBefore(':').trim().lowercase()] = l.substringAfter(':').trim()
         }
-        val len = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 20_000_000)
-        val buf = ByteArray(len); var read = 0
-        while (read < len) { val n = ins.read(buf, read, len - read); if (n < 0) break; read += n }
         val parts = first.split(" ")
         val target = parts.getOrElse(1) { "/" }
+        val path = target.substringBefore('?')
         val query = target.substringAfter('?', "").split('&').filter { '=' in it }.associate {
             URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('='), "UTF-8")
         }
-        val req = Req(parts[0], target.substringBefore('?'), query, headers, if (read == len) buf else buf.copyOf(read))
 
-        if (!req.path.startsWith("/api/")) {
+        if (!path.startsWith("/api/")) {
             val html = ctx.assets.open("web/index.html").use { it.readBytes() }
             return reply(c, 200, html, "text/html; charset=utf-8")
         }
-        val token = req.headers["x-token"] ?: req.query["t"]
-        if (token != prefs.webToken) return replyJson(c, 403, JSONObject().put("error", "token"))
+        val token = headers["x-token"] ?: query["t"] ?: ""
+        val validToken = java.security.MessageDigest.isEqual(
+            token.toByteArray(Charsets.UTF_8),
+            prefs.webToken.toByteArray(Charsets.UTF_8)
+        )
+        if (!validToken) return replyJson(c, 403, JSONObject().put("error", "token"))
+
+        val len = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 32_768)
+        val buf = ByteArray(len); var read = 0
+        while (read < len) { val n = ins.read(buf, read, len - read); if (n < 0) break; read += n }
+        val req = Req(parts[0], path, query, headers, if (read == len) buf else buf.copyOf(read))
+
         val out = runCatching { api(req) }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: it.javaClass.simpleName) }
         replyJson(c, 200, out)
     }
@@ -103,7 +110,9 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
         }
 
         "/api/hue/pair" -> {
-            val ip = r.json().optString("ip").ifEmpty { prefs.bridgeIp ?: throw IllegalStateException("no bridge ip") }
+            val rawIp = r.json().optString("ip").trim().ifEmpty { prefs.bridgeIp ?: throw IllegalStateException("no bridge ip") }
+            val ip = rawIp.substringBefore('%').removeSurrounding("[", "]")
+            require(Regex("^[0-9a-fA-F.:]{3,45}$").matches(ip)) { "invalid bridge ip" }
             val res = Hue(ip).tryPair()
             if (res != null) {
                 prefs.bridgeIp = ip; prefs.appKey = res.first; prefs.clientKey = res.second
@@ -157,6 +166,8 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
             if (j.has("saturation")) prefs.saturation = j.getDouble("saturation").toFloat().coerceIn(0f, 2f)
             if (j.has("stripMode")) j.getString("stripMode").let { if (it in setOf("fast", "precise")) prefs.stripMode = it }
             if (j.has("tvWidthCm")) prefs.tvWidthCm = j.getInt("tvWidthCm").let { if (it <= 0) 0 else it.coerceIn(30, 400) }
+            if (j.has("flipRight")) prefs.flipRight = j.getBoolean("flipRight")
+            if (j.has("flipBottom")) prefs.flipBottom = j.getBoolean("flipBottom")
             j.optJSONObject("lights")?.let { prefs.lights = it }
             JSONObject().put("ok", true)
         }
@@ -203,6 +214,9 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
             .put("tvWidthCm", prefs.tvWidthCm)
             .put("stripMode", prefs.stripMode)
             .put("hasGradient", SyncService.hasGradient ?: JSONObject.NULL)
+            .put("hasBottom", SyncService.hasBottom ?: JSONObject.NULL)
+            .put("flipRight", prefs.flipRight)
+            .put("flipBottom", prefs.flipBottom)
             .put("tvWidthAuto", prefs.tvWidthAuto)
             .put("tvModel", TvInfo.model ?: JSONObject.NULL)
             .put("lights", prefs.lights)

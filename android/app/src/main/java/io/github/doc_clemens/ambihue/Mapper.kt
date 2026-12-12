@@ -22,6 +22,8 @@ class Mapper(
     lights: JSONObject,
     tvWidthCm: Int,
     private val spread: Float = 0.3f,
+    flipRight: Boolean = false,
+    flipBottom: Boolean = false,
 ) {
     private val zones = HashMap<Zone, FloatArray>()
     private val mapping = HashMap<Int, List<Pair<Float, Zone>>>()
@@ -33,8 +35,14 @@ class Mapper(
         val nr = topology.optInt("right"); val nb = topology.optInt("bottom")
         for (i in 0 until nl) zones["left" to i] = floatArrayOf(-1f, -1f + (2 * i + 1f) / nl)
         for (i in 0 until nt) zones["top" to i] = floatArrayOf(-1f + (2 * i + 1f) / nt, 1f)
-        for (i in 0 until nr) zones["right" to i] = floatArrayOf(1f, -1f + (2 * i + 1f) / nr)
-        for (i in 0 until nb) zones["bottom" to i] = floatArrayOf(1f - (2 * i + 1f) / nb, -1f)
+        for (i in 0 until nr) {
+            val v = -1f + (2 * i + 1f) / nr
+            zones["right" to i] = floatArrayOf(1f, if (flipRight) -v else v)
+        }
+        for (i in 0 until nb) {
+            val u = 1f - (2 * i + 1f) / nb
+            zones["bottom" to i] = floatArrayOf(if (flipBottom) -u else u, -1f)
+        }
         hasBottom = nb > 0
         if (!hasBottom) for (i in 0 until 15) zones["vbottom" to i] = floatArrayOf(-1f + (2 * i + 1f) / 15, -1f)
         for ((k, p) in zones) if (k.first == "top") tops.add(p[0] to k)

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -17,14 +19,23 @@ android {
 
     signingConfigs {
         create("release") {
-            // CI provides a keystore via secrets; local builds fall back to the debug key.
-            val ks = System.getenv("SIGNING_KEYSTORE")
-            if (ks != null && file(ks).exists()) {
-                storeFile = file(ks)
+            // 1. CI provides a keystore via env vars; 2. local fork can use keystore.properties; 3. fallback to debug key.
+            val ksEnv = System.getenv("SIGNING_KEYSTORE")
+            val propFile = rootProject.file("keystore.properties")
+            val props = Properties().apply { if (propFile.exists()) propFile.inputStream().use(::load) }
+            val ksProp = props.getProperty("storeFile")?.let { rootProject.file(it) }
+            if (ksEnv != null && file(ksEnv).exists()) {
+                storeFile = file(ksEnv)
                 storePassword = System.getenv("SIGNING_STORE_PASSWORD")
                 keyAlias = System.getenv("SIGNING_KEY_ALIAS")
                 keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
                 storeType = "pkcs12"
+            } else if (ksProp != null && ksProp.exists()) {
+                storeFile = ksProp
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+                storeType = props.getProperty("storeType", "pkcs12")
             } else {
                 initWith(getByName("debug"))
             }
