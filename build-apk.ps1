@@ -18,6 +18,9 @@ if (-not $JdkHome) {
 }
 $env:JAVA_HOME = $JdkHome
 $env:PATH = "$JdkHome\bin;$env:PATH"
+$WinTrustOpts = '-Djavax.net.ssl.trustStoreType=Windows-ROOT -Djavax.net.ssl.trustStore=NONE'
+$env:SDKMANAGER_OPTS = $WinTrustOpts
+$env:GRADLE_OPTS = $WinTrustOpts
 Write-Host "[1/5] JAVA_HOME = $env:JAVA_HOME"
 
 # 2. Bootstrap Android SDK Command-Line Tools + API 34 + Build-Tools 34.0.0 + Platform-Tools (ADB)
@@ -80,7 +83,7 @@ Write-Host "[5/5] Compilation de l'APK release signe (assembleRelease)..."
 Push-Location $AndroidDir
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& $GradleBin --no-daemon assembleRelease
+& $GradleBin --no-daemon "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8 $WinTrustOpts" assembleRelease
 $gradleExit = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 Pop-Location
