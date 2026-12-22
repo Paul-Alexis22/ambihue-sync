@@ -182,8 +182,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         fun mappers(): Pair<Mapper, Pair<Mapper, Map<Int, Pair<String, Int>>>> {
             val lights = Strips.effective(prefs.lights, strips)
             val (pc, pids) = pointChannels(out.gradients.keys, lights)
-            return Mapper(topo, area.channels, names, lights, prefs.tvWidthCm, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to
-                (Mapper(topo, pc, emptyMap(), org.json.JSONObject(), prefs.tvWidthCm, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to pids)
+            return Mapper(topo, area.channels, names, lights, prefs.tvWidthCm, spread = prefs.spread, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to
+                (Mapper(topo, pc, emptyMap(), org.json.JSONObject(), prefs.tvWidthCm, spread = prefs.spread, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to pids)
         }
         var (mapper, pm) = mappers()
         configChanged = false
@@ -216,7 +216,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 } catch (_: Exception) {
                     try { Thread.sleep(500) } catch (_: InterruptedException) {}
                 }
-                val wait = 40 - (System.currentTimeMillis() - t0)
+                val wait = (1000L / prefs.fps.coerceIn(5, 25)) - (System.currentTimeMillis() - t0)
                 if (wait > 0) try { Thread.sleep(wait) } catch (_: InterruptedException) {}
             }
         }.apply { start() }
@@ -232,9 +232,27 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 }
                 Thread.interrupted() // clear interrupts from pref changes
                 val cols = latest.get()
-                out.sendStream(smoother.step(mapper.map(cols), prefs.smoothingMs, prefs.brightness, prefs.saturation))
+                out.sendStream(
+                    smoother.step(
+                        mapper.map(cols),
+                        prefs.smoothingMs,
+                        prefs.brightness,
+                        prefs.saturation,
+                        prefs.sceneCut,
+                        prefs.gamma,
+                        prefs.whiteBrightness,
+                    )
+                )
                 if (out.gradients.isNotEmpty()) {
-                    val pc = pointSmoother.step(pm.first.map(cols), prefs.smoothingMs, prefs.brightness, prefs.saturation)
+                    val pc = pointSmoother.step(
+                        pm.first.map(cols),
+                        prefs.smoothingMs,
+                        prefs.brightness,
+                        prefs.saturation,
+                        prefs.sceneCut,
+                        prefs.gamma,
+                        prefs.whiteBrightness,
+                    )
                     val byLight = HashMap<String, Array<FloatArray>>()
                     for ((id, c) in pc) { val (n, i) = pm.second[id] ?: continue; byLight.getOrPut(n) { Array(5) { FloatArray(3) } }[i] = c }
                     val rev = prefs.lights
@@ -242,7 +260,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 }
                 frames++
                 if (t0 - tStat > 5000) { fps.set(frames * 1000f / (t0 - tStat)); frames = 0; tStat = t0 }
-                val wait = 40 - (System.currentTimeMillis() - t0)
+                val wait = (1000L / prefs.fps.coerceIn(5, 25)) - (System.currentTimeMillis() - t0)
                 if (wait > 0) try { Thread.sleep(wait) } catch (_: InterruptedException) {}
             }
         } finally {

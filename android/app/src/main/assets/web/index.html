@@ -346,10 +346,19 @@ const screens = {
         "<b>Fast</b>: quick response, fewer colour segments (3, Hue entertainment stream). <b>Precise</b>: more accurate colours (5 colour points), slower; may also delay your other lights.")}</p>
     </div>`}
 
-    <h2>${T("Helligkeit", "Brightness")}</h2>
+    <h2>${T("Helligkeit & Farben", "Brightness & colour")}</h2>
     <div class="card">
-      ${slider("brightness", T("Helligkeit", "Brightness"), 10, 100, 5, Math.round(S.brightness * 100), v => v + " %")}
+      ${slider("brightness", S.brightness)}
+      ${slider("whiteBrightness", S.whiteBrightness ?? S.brightness)}
+      ${slider("saturation", S.saturation)}
+      ${slider("gamma", S.gamma ?? 1)}
     </div>
+    <details><summary>${T("Feineinstellungen", "Fine-tuning")}</summary>
+      ${slider("smoothingMs", S.smoothingMs)}
+      ${slider("sceneCut", S.sceneCut ?? 0.35)}
+      ${slider("spread", S.spread ?? 0.45)}
+      ${slider("fps", S.fps ?? 25)}
+    </details>
 
     <h2>${T("Bereich & Lampen", "Area & lights")}</h2>
     <div class="card">
@@ -407,16 +416,36 @@ function statusText() {
   }
 }
 
-function slider(key, label, min, max, stepv, val, fmt) {
-  return `<div class="row" style="display:block"><div style="display:flex"><span class="grow">${label}</span><span class="muted" id="${key}-v">${fmt(val)}</span></div>
-    <input type="range" id="${key}" min="${min}" max="${max}" step="${stepv}" value="${val}" data-fmt="${key === "smoothingMs" ? "ms" : "%"}"></div>`;
+const SLIDERS = {
+  brightness:      { label: () => T("Helligkeit (Farben)", "Brightness (colours)"), min: 10,  max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  whiteBrightness: { label: () => T("Helligkeit (Weiß)", "White brightness"),      min: 0,   max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  saturation:      { label: () => T("Sättigung", "Saturation"),                    min: 0,   max: 200,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  gamma:           { label: () => T("Gamma (dunkle Szenen)", "Gamma (dark scenes)"), min: 0.5, max: 3.0, step: 0.1, scale: 1,   fmt: v => Number(v).toFixed(1) },
+  smoothingMs:     { label: () => T("Glättung", "Smoothing"),                      min: 0,   max: 1000, step: 50,  scale: 1,   fmt: v => Math.round(v) + " ms" },
+  sceneCut:        { label: () => T("Szenenwechsel", "Scene cut"),                 min: 10,  max: 105,  step: 5,   scale: 100, fmt: v => Math.round(v) >= 105 ? T("Aus", "Off") : Math.round(v) + " %" },
+  spread:          { label: () => T("Streubreite", "Spatial spread"),              min: 15,  max: 100,  step: 5,   scale: 100, fmt: v => (v / 100).toFixed(2) },
+  fps:             { label: () => T("Bildrate", "Frame rate"),                     min: 5,   max: 25,   step: 1,   scale: 1,   fmt: v => Math.round(v) + " fps" },
+};
+
+function slider(key, rawVal) {
+  const c = SLIDERS[key];
+  const val = c.scale === 1 ? Number(rawVal) : Math.round(Number(rawVal) * c.scale);
+  return `<div class="row" style="display:block"><div style="display:flex"><span class="grow">${c.label()}</span><span class="muted" id="${key}-v">${c.fmt(val)}</span></div>
+    <input type="range" id="${key}" min="${c.min}" max="${c.max}" step="${c.step}" value="${val}"></div>`;
 }
 function bindSliders() {
-  let t;
-  document.querySelectorAll("input[type=range]").forEach(r => r.oninput = () => {
-    document.getElementById(r.id + "-v").textContent = r.value + (r.dataset.fmt === "ms" ? " ms" : " %");
-    clearTimeout(t);
-    t = setTimeout(() => api("settings", { [r.id]: r.id === "smoothingMs" ? +r.value : r.value / 100 }), 250);
+  const timersById = {};
+  document.querySelectorAll("input[type=range]").forEach(r => {
+    const c = SLIDERS[r.id];
+    if (!c) return;
+    r.oninput = () => {
+      const uiVal = Number(r.value);
+      const apiVal = c.scale === 1 ? uiVal : uiVal / c.scale;
+      S[r.id] = apiVal;
+      document.getElementById(r.id + "-v").textContent = c.fmt(uiVal);
+      clearTimeout(timersById[r.id]);
+      timersById[r.id] = setTimeout(() => api("settings", { [r.id]: apiVal }), 250);
+    };
   });
 }
 

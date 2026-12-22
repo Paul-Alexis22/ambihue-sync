@@ -21,7 +21,7 @@ class Mapper(
     names: Map<Int, String>,
     lights: JSONObject,
     tvWidthCm: Int,
-    private val spread: Float = 0.3f,
+    private val spread: Float = 0.45f,
     flipRight: Boolean = false,
     flipBottom: Boolean = false,
 ) {
@@ -77,12 +77,13 @@ class Mapper(
                 }
             }
         }
+        val safeSpread = spread.coerceIn(0.1f, 2f)
         for ((id, ss) in samples) {
             val acc = HashMap<Zone, Float>()
             for (s in ss) {
                 val w = zones.map { (k, z) ->
                     val d2 = (s[0] - z[0]).pow(2) + (s[1] - z[1]).pow(2)
-                    k to exp(-d2 / (2 * spread * spread))
+                    k to exp(-d2 / (2 * safeSpread * safeSpread))
                 }
                 val sum = w.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0 } ?: 1f
                 for ((k, x) in w) acc[k] = (acc[k] ?: 0f) + s[2] * x / sum / ss.size
@@ -151,11 +152,12 @@ class Mapper(
             val u = z[0]; val t = (u + 1) / 2
             val side = FloatArray(3) { l[it] * (1 - t) + r[it] * t }
             val top = topAt(cols, u)
-            out[k] = if (top == null) side else {
+            val tl = if (tops.isEmpty()) null else cols[tops.first().second]
+            val tr = if (tops.isEmpty()) null else cols[tops.last().second]
+            out[k] = if (top == null || tl == null || tr == null) side else {
                 // Coons patch: the top-edge column above, shifted by how the colour changes from top to bottom
                 // at the two sides (lowest side zones vs. top corners), blended linearly across the picture.
                 // Every column keeps its own colour, the corners match the lowest side LEDs.
-                val tl = cols[tops.first().second]!!; val tr = cols[tops.last().second]!!
                 FloatArray(3) { (top[it] + (l[it] - tl[it]) * (1 - t) + (r[it] - tr[it]) * t).coerceIn(0f, 1f) }
             }
         }
@@ -177,24 +179,45 @@ class Smoother {
     private val state = HashMap<Int, FloatArray>()
     private var last = System.nanoTime()
 
-    fun step(target: Map<Int, FloatArray>, tauMs: Int, brightness: Float, saturation: Float, sceneCut: Float = 0.35f): Map<Int, FloatArray> {
+    fun step(
+        target: Map<Int, FloatArray>,
+        tauMs: Int,
+        brightness: Float,
+        saturation: Float,
+        sceneCut: Float = 0.35f,
+        gamma: Float = 1f,
+        whiteBrightness: Float = brightness,
+    ): Map<Int, FloatArray> {
         val now = System.nanoTime()
-        val dt = (now - last) / 1e9f
+        val dt = ((now - last) / 1e9f).coerceIn(0f, 1f)
         last = now
+        val safeGamma = gamma.coerceIn(0.5f, 3f)
+        val safeBri = brightness.coerceIn(0f, 2f)
+        val safeWhiteBri = whiteBrightness.coerceIn(0f, 2f)
+        val safeSat = saturation.coerceIn(0f, 2f)
+        val safeCut = sceneCut.coerceIn(0.05f, 2f)
         val out = HashMap<Int, FloatArray>()
         for ((id, t) in target) {
             val p = state[id] ?: t.copyOf()
             val jump = (0..2).maxOf { abs(t[it] - p[it]) }
-            val tau = (if (jump > sceneCut) tauMs / 4f else tauMs.toFloat()) / 1000f
-            val k = if (tau > 0) 1 - exp(-dt / tau) else 1f
+            val tau = (if (jump > safeCut) tauMs / 4f else tauMs.toFloat()) / 1000f
+            val k = if (tau > 0f) 1f - exp(-dt / tau) else 1f
             val n = FloatArray(3) { p[it] + (t[it] - p[it]) * k }
             state[id] = n
             var (r, g, b) = Triple(n[0], n[1], n[2])
-            if (saturation != 1f) {
+            if (safeSat != 1f) {
                 val y = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                r = y + (r - y) * saturation; g = y + (g - y) * saturation; b = y + (b - y) * saturation
+                r = y + (r - y) * safeSat; g = y + (g - y) * safeSat; b = y + (b - y) * safeSat
             }
-            out[id] = floatArrayOf((r * brightness).coerceIn(0f, 1f), (g * brightness).coerceIn(0f, 1f), (b * brightness).coerceIn(0f, 1f))
+            r = r.coerceIn(0f, 1f); g = g.coerceIn(0f, 1f); b = b.coerceIn(0f, 1f)
+            if (safeGamma != 1f) {
+                r = r.pow(safeGamma); g = g.pow(safeGamma); b = b.pow(safeGamma)
+            }
+            val hi = max(r, max(g, b))
+            val lo = min(r, min(g, b))
+            val w = if (hi > 0f) lo / hi else 0f
+            val gain = safeBri * (1f - w) + safeWhiteBri * w
+            out[id] = floatArrayOf((r * gain).coerceIn(0f, 1f), (g * gain).coerceIn(0f, 1f), (b * gain).coerceIn(0f, 1f))
         }
         return out
     }

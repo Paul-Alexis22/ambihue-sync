@@ -160,10 +160,17 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
 
         "/api/settings" -> {
             val j = r.json()
+            fun dbl(k: String) = if (j.has(k) && !j.isNull(k)) j.optDouble(k, Double.NaN).takeIf { it.isFinite() } else null
+            fun intv(k: String) = dbl(k)?.toInt()
             if (j.has("mode")) j.getString("mode").let { if (it in setOf("ambilight", "always", "off")) prefs.mode = it }
-            if (j.has("smoothingMs")) prefs.smoothingMs = j.getInt("smoothingMs").coerceIn(0, 3000)
-            if (j.has("brightness")) prefs.brightness = j.getDouble("brightness").toFloat().coerceIn(0.05f, 1f)
-            if (j.has("saturation")) prefs.saturation = j.getDouble("saturation").toFloat().coerceIn(0f, 2f)
+            intv("smoothingMs")?.let { prefs.smoothingMs = it.coerceIn(0, 3000) }
+            dbl("brightness")?.let { prefs.brightness = it.toFloat().coerceIn(0.05f, 1.5f) }
+            dbl("whiteBrightness")?.let { prefs.whiteBrightness = it.toFloat().coerceIn(0f, 1.5f) }
+            dbl("saturation")?.let { prefs.saturation = it.toFloat().coerceIn(0f, 2f) }
+            dbl("gamma")?.let { prefs.gamma = it.toFloat().coerceIn(0.5f, 3f) }
+            dbl("sceneCut")?.let { prefs.sceneCut = it.toFloat().coerceIn(0.05f, 1.05f) }
+            dbl("spread")?.let { prefs.spread = it.toFloat().coerceIn(0.15f, 1.2f) }
+            intv("fps")?.let { prefs.fps = it.coerceIn(5, 25) }
             if (j.has("stripMode")) j.getString("stripMode").let { if (it in setOf("fast", "precise")) prefs.stripMode = it }
             if (j.has("tvWidthCm")) prefs.tvWidthCm = j.getInt("tvWidthCm").let { if (it <= 0) 0 else it.coerceIn(30, 400) }
             if (j.has("flipRight")) prefs.flipRight = j.getBoolean("flipRight")
@@ -210,7 +217,12 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
             .put("mode", prefs.mode)
             .put("smoothingMs", prefs.smoothingMs)
             .put("brightness", prefs.brightness.toDouble())
+            .put("whiteBrightness", prefs.whiteBrightness.toDouble())
             .put("saturation", prefs.saturation.toDouble())
+            .put("gamma", prefs.gamma.toDouble())
+            .put("sceneCut", prefs.sceneCut.toDouble())
+            .put("spread", prefs.spread.toDouble())
+            .put("fps", prefs.fps)
             .put("tvWidthCm", prefs.tvWidthCm)
             .put("stripMode", prefs.stripMode)
             .put("hasGradient", SyncService.hasGradient ?: JSONObject.NULL)

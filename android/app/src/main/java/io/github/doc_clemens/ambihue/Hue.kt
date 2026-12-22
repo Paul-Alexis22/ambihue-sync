@@ -30,27 +30,32 @@ class Hue(val ip: String, var appKey: String? = null) {
     private val cleanIp: String = ip.trim().substringBefore('%').removeSurrounding("[", "]")
     private fun hostForUrl(): String = if (':' in cleanIp) "[$cleanIp]" else cleanIp
 
-    fun req(method: String, path: String, body: String? = null): Resp {
+    fun req(method: String, path: String, body: String? = null, close: Boolean = false): Resp {
         val c = URL("https://${hostForUrl()}$path").openConnection() as HttpsURLConnection
-        c.sslSocketFactory = Net.sslFactory
-        c.hostnameVerifier = Net.anyHost
-        c.connectTimeout = 4000; c.readTimeout = 4000
-        c.requestMethod = method
-        appKey?.let { c.setRequestProperty("hue-application-key", it) }
-        if (body != null) {
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(body.toByteArray()) }
+        try {
+            c.sslSocketFactory = Net.sslFactory
+            c.hostnameVerifier = Net.anyHost
+            c.connectTimeout = 4000; c.readTimeout = 4000
+            c.requestMethod = method
+            if (close) c.setRequestProperty("Connection", "close")
+            appKey?.let { c.setRequestProperty("hue-application-key", it) }
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            return Resp(code, text)
+        } finally {
+            if (close) runCatching { c.disconnect() }
         }
-        val code = c.responseCode
-        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-        return Resp(code, text)
     }
 
     fun get(res: String): JSONArray =
         runCatching { JSONObject(req("GET", "/clip/v2/resource/$res").body).optJSONArray("data") }.getOrNull() ?: JSONArray()
 
-    fun put(res: String, body: JSONObject) = req("PUT", "/clip/v2/resource/$res", body.toString())
+    fun put(res: String, body: JSONObject, close: Boolean = false) = req("PUT", "/clip/v2/resource/$res", body.toString(), close)
 
     /** One try at pairing; returns (username, clientkey) once the link button was pressed. */
     fun tryPair(): Pair<String, String>? {
@@ -233,7 +238,7 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
 
     fun start() {
         snapshot = runCatching { hue.snapshot(area) }.getOrNull()
-        val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"))
+        val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"), close = true)
         if (r.code !in 200..299) throw IllegalStateException("start streaming: ${r.code} ${r.body}")
         Thread.sleep(200)
         val psk = clientKeyHex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -262,7 +267,7 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
                 Thread.sleep(500L * (attempt + 1))
             }
         }
-        hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"))
+        hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true)
         throw last ?: IllegalStateException("DTLS handshake failed")
     }
 
@@ -289,7 +294,7 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
         runCatching { dtls?.close() }
         runCatching { socket?.close() }
         dtls = null; socket = null
-        runCatching { hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop")) }
+        runCatching { hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true) }
         snapshot?.let { runCatching { hue.restore(it) } }
         snapshot = null
     }

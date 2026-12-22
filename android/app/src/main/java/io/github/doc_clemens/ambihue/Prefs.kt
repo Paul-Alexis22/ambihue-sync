@@ -19,11 +19,33 @@ class Prefs(ctx: Context) {
 
     /** "ambilight" = sync while the TV's Ambilight is on, "always", "off" */
     var mode: String get() = p.getString("mode", "ambilight")!!; set(v) = p.edit().putString("mode", v).apply()
-    var smoothingMs: Int get() = p.getInt("smoothing_ms", 300); set(v) = p.edit().putInt("smoothing_ms", v).apply()
-    var brightness: Float get() = p.getFloat("brightness", 1f); set(v) = p.edit().putFloat("brightness", v).apply()
+    var smoothingMs: Int
+        get() = p.getInt("smoothing_ms", 300).coerceIn(0, 3000)
+        set(v) = p.edit().putInt("smoothing_ms", v.coerceIn(0, 3000)).apply()
+    var brightness: Float
+        get() = p.getFloat("brightness", 1f).coerceIn(0.05f, 1.5f)
+        set(v) = p.edit().putFloat("brightness", v.coerceIn(0.05f, 1.5f)).apply()
+    /** Brightness cap for neutral white/grey (defaults to brightness when unset). */
+    var whiteBrightness: Float
+        get() = if (p.contains("white_brightness")) p.getFloat("white_brightness", 1f).coerceIn(0f, 1.5f) else brightness
+        set(v) = p.edit().putFloat("white_brightness", v.coerceIn(0f, 1.5f)).apply()
     /** Gradient light strips: "fast" (3 segments, entertainment stream) or "precise" (5 colour points, slower). */
     var stripMode: String get() = p.getString("strip_mode", "fast")!!; set(v) = p.edit().putString("strip_mode", v).apply()
-    var saturation: Float get() = p.getFloat("saturation", 1f); set(v) = p.edit().putFloat("saturation", v).apply()
+    var saturation: Float
+        get() = p.getFloat("saturation", 1f).coerceIn(0f, 2f)
+        set(v) = p.edit().putFloat("saturation", v.coerceIn(0f, 2f)).apply()
+    var gamma: Float
+        get() = p.getFloat("gamma", 1f).coerceIn(0.5f, 3f)
+        set(v) = p.edit().putFloat("gamma", v.coerceIn(0.5f, 3f)).apply()
+    var sceneCut: Float
+        get() = p.getFloat("scene_cut", 0.35f).coerceIn(0.05f, 1.05f)
+        set(v) = p.edit().putFloat("scene_cut", v.coerceIn(0.05f, 1.05f)).apply()
+    var spread: Float
+        get() = p.getFloat("spread", 0.45f).coerceIn(0.15f, 1.2f)
+        set(v) = p.edit().putFloat("spread", v.coerceIn(0.15f, 1.2f)).apply()
+    var fps: Int
+        get() = p.getInt("fps", 25).coerceIn(5, 25)
+        set(v) = p.edit().putInt("fps", v.coerceIn(5, 25)).apply()
     /** Picture width: set by the user, else derived from the TV's model number (e.g. 55" -> 122 cm). 0 resets to automatic. */
     var tvWidthCm: Int
         get() = if (p.contains("tv_width_cm")) p.getInt("tv_width_cm", 122) else TvInfo.diagonalInch?.let { TvInfo.widthCm(it) } ?: 122
