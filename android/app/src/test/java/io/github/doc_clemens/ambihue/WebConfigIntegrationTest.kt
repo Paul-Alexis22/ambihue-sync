@@ -320,4 +320,150 @@ class WebConfigIntegrationTest {
         assertEquals(403, req("GET", "/api/state", tokenHeader = oldToken).first)
         assertEquals(200, req("GET", "/api/state", tokenHeader = newToken).first)
     }
+
+    private fun reqFull(
+        method: String,
+        path: String,
+        body: String? = null,
+        tokenHeader: String? = prefs.webToken,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Triple<Int, Map<String, String>, String> {
+        val c = URL("http://127.0.0.1:${web.boundPort}$path").openConnection() as HttpURLConnection
+        c.connectTimeout = 3000
+        c.readTimeout = 3000
+        c.requestMethod = method
+        if (tokenHeader != null) c.setRequestProperty("X-Token", tokenHeader)
+        for ((k, v) in extraHeaders) c.setRequestProperty(k, v)
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        val code = c.responseCode
+        val hdrs = HashMap<String, String>()
+        c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.first() }
+        val stream = if (code in 200..299) c.inputStream else c.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        c.disconnect()
+        return Triple(code, hdrs, text)
+    }
+
+    @Test
+    fun securityHeadersAndCspSha256HashAreReturnedOnAllRoutes() {
+        // Bare HTML response
+        val (hc, hHdr, _) = reqFull("GET", "/", tokenHeader = null)
+        assertEquals(200, hc)
+        assertEquals("nosniff", hHdr["x-content-type-options"])
+        assertEquals("DENY", hHdr["x-frame-options"])
+        assertEquals("no-referrer", hHdr["referrer-policy"])
+        assertEquals("same-origin", hHdr["cross-origin-resource-policy"])
+        assertEquals("same-origin", hHdr["cross-origin-opener-policy"])
+        assertTrue(hHdr["permissions-policy"]?.contains("camera=()") == true)
+        assertEquals("no-cache", hHdr["cache-control"])
+        assertTrue(hHdr["content-security-policy"]?.contains("script-src 'none'") == true)
+
+        // Token query HTML must be no-store
+        val (qc, qHdr, _) = reqFull("GET", "/?t=${prefs.webToken}", tokenHeader = null)
+        assertEquals(200, qc)
+        assertEquals("no-store", qHdr["cache-control"])
+
+        // Manifest & SVG caching + headers
+        val (_, mHdr, _) = reqFull("GET", "/manifest.webmanifest", tokenHeader = null)
+        assertEquals("public, max-age=3600", mHdr["cache-control"])
+        assertEquals("nosniff", mHdr["x-content-type-options"])
+        val (_, iHdr, _) = reqFull("GET", "/icon.svg", tokenHeader = null)
+        assertEquals("public, max-age=3600", iHdr["cache-control"])
+        assertEquals("DENY", iHdr["x-frame-options"])
+
+        // API headers include Vary and strict CSP
+        val (ac, aHdr, _) = reqFull("GET", "/api/state")
+        assertEquals(200, ac)
+        assertEquals("no-store", aHdr["cache-control"])
+        assertTrue(aHdr["vary"]?.contains("Sec-Fetch-Site") == true)
+        assertEquals("default-src 'none'; frame-ancestors 'none'", aHdr["content-security-policy"])
+
+        // Verify SHA-256 CSP computation for HTML containing an inline <script>
+        val sampleHtml = "<html><script>console.log('ok')</script></html>".toByteArray(Charsets.UTF_8)
+        val csp = WebConfig.computeHtmlCsp(sampleHtml)
+        val expectedHash = java.util.Base64.getEncoder().encodeToString(
+            java.security.MessageDigest.getInstance("SHA-256").digest("console.log('ok')".toByteArray(Charsets.UTF_8))
+        )
+        assertTrue("expected sha256 hash in CSP: $csp", csp.contains("script-src 'sha256-$expectedHash'"))
+    }
+
+    @Test
+    fun fetchMetadataBlocksCrossSiteAndMethodsAreEnforced() {
+        // Use raw sockets because JDK HttpURLConnection silently strips Sec-Fetch-Site
+        fun rawGet(path: String, secFetchSite: String): Int {
+            return java.net.Socket("127.0.0.1", web.boundPort).use { s ->
+                s.soTimeout = 3000
+                val out = s.getOutputStream()
+                val reqStr = buildString {
+                    append("GET ").append(path).append(" HTTP/1.1\r\n")
+                    append("Host: 127.0.0.1\r\n")
+                    append("X-Token: ").append(prefs.webToken).append("\r\n")
+                    append("Sec-Fetch-Site: ").append(secFetchSite).append("\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                out.write(reqStr.toByteArray(Charsets.UTF_8))
+                out.flush()
+                val statusLine = s.getInputStream().bufferedReader().readLine() ?: ""
+                statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: -1
+            }
+        }
+        assertEquals(403, rawGet("/api/state", "cross-site"))
+        assertEquals(200, rawGet("/api/state", "same-origin"))
+
+        val beforeBri = prefs.brightness
+        for (postOnly in listOf("/api/settings", "/api/reset", "/api/token/rotate", "/api/diagnostics/reset", "/api/preset/apply")) {
+            val (code, hdrs, _) = reqFull("GET", postOnly)
+            assertEquals("expected 405 for GET $postOnly", 405, code)
+            assertEquals("POST", hdrs["allow"])
+        }
+        assertEquals(beforeBri, prefs.brightness, 1e-4f)
+
+        val (statePostCode, statePostHdrs, _) = reqFull("POST", "/api/state", "{}")
+        assertEquals(405, statePostCode)
+        assertEquals("GET", statePostHdrs["allow"])
+    }
+
+    @Test
+    fun ssrfLimitsMalformedQueryAndConcurrencyAreHandledSafely() {
+        // SSRF / invalid IPs rejected on /api/hue/pair
+        for (badIp in listOf("8.8.8.8", "0.0.0.0", "999.1.1.1", "example.com")) {
+            val (code, body) = req("POST", "/api/hue/pair", """{"ip":"$badIp"}""")
+            assertEquals(200, code)
+            assertFalse("expected rejection for $badIp", JSONObject(body).getBoolean("ok"))
+        }
+
+        // Oversized Content-Length -> 413 Payload Too Large (raw socket avoids sending 70KB)
+        val sock = java.net.Socket("127.0.0.1", web.boundPort)
+        val bigResp = sock.use { s ->
+            s.soTimeout = 3000
+            val out = s.getOutputStream()
+            out.write(("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Token: ${prefs.webToken}\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n").toByteArray())
+            out.flush()
+            s.getInputStream().bufferedReader().readText()
+        }
+        assertTrue("expected 413 response, got: $bigResp", bigResp.startsWith("HTTP/1.1 413"))
+
+        // Malformed query percent-encoding -> 400 Bad Request, server stays healthy
+        assertEquals(400, req("GET", "/?t=%ZZ", tokenHeader = null).first)
+        assertEquals(200, req("GET", "/api/state").first)
+
+        // 20 concurrent /api/state requests under bounded ThreadPoolExecutor
+        val latch = java.util.concurrent.CountDownLatch(20)
+        val okCount = java.util.concurrent.atomic.AtomicInteger(0)
+        repeat(20) {
+            Thread {
+                try {
+                    if (req("GET", "/api/state").first == 200) okCount.incrementAndGet()
+                } finally {
+                    latch.countDown()
+                }
+            }.start()
+        }
+        assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(20, okCount.get())
+    }
 }

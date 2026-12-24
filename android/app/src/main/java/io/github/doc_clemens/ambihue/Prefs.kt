@@ -18,7 +18,7 @@ class Prefs(private val p: SharedPreferences) {
         p.edit().putFloat(key, safe).apply()
     }
 
-    var tvHost: String get() = p.getString("tv_host", "127.0.0.1")!!; set(v) = p.edit().putString("tv_host", v).apply()
+    var tvHost: String get() = p.getString("tv_host", "127.0.0.1") ?: "127.0.0.1"; set(v) = p.edit().putString("tv_host", v).apply()
     var tvUser: String? get() = p.getString("tv_user", null); set(v) = p.edit().putString("tv_user", v).apply()
     var tvPass: String? get() = p.getString("tv_pass", null); set(v) = p.edit().putString("tv_pass", v).apply()
 
@@ -29,7 +29,7 @@ class Prefs(private val p: SharedPreferences) {
     var areaName: String? get() = p.getString("area_name", null); set(v) = p.edit().putString("area_name", v).apply()
 
     /** "ambilight" = sync while the TV's Ambilight is on, "always", "off" */
-    var mode: String get() = p.getString("mode", "ambilight")!!; set(v) = p.edit().putString("mode", v).apply()
+    var mode: String get() = p.getString("mode", "ambilight") ?: "ambilight"; set(v) = p.edit().putString("mode", v).apply()
     var smoothingMs: Int
         get() = p.getInt("smoothing_ms", 300).coerceIn(0, 3000)
         set(v) = p.edit().putInt("smoothing_ms", v.coerceIn(0, 3000)).apply()
@@ -43,7 +43,7 @@ class Prefs(private val p: SharedPreferences) {
     fun clearWhiteBrightness() = p.edit().remove("white_brightness").apply()
 
     /** Gradient light strips: "fast" (3 segments, entertainment stream) or "precise" (5 colour points, slower). */
-    var stripMode: String get() = p.getString("strip_mode", "fast")!!; set(v) = p.edit().putString("strip_mode", v).apply()
+    var stripMode: String get() = p.getString("strip_mode", "fast") ?: "fast"; set(v) = p.edit().putString("strip_mode", v).apply()
     var saturation: Float
         get() = safeFloat("saturation", 1f, 0f, 2f)
         set(v) = putSafeFloat("saturation", v, 1f, 0f, 2f)
@@ -124,16 +124,54 @@ class Prefs(private val p: SharedPreferences) {
         get() = p.getBoolean("preserve_hue", false)
         set(v) = p.edit().putBoolean("preserve_hue", v).apply()
 
+    private val tokenLock = Any()
+
     /** Secret in the QR code (128-bit CSPRNG); the phone page needs it for every API call. */
     val webToken: String
-        get() = p.getString("web_token", null) ?: rotateWebToken()
+        get() = synchronized(tokenLock) { p.getString("web_token", null) ?: rotateWebTokenLocked() }
 
-    fun rotateWebToken(): String {
-        val bytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
-        val next = bytes.joinToString("") { "%02x".format(java.util.Locale.US, it) }
+    private fun rotateWebTokenLocked(): String {
+        val bytes = ByteArray(16).also { Net.secureRandom.nextBytes(it) }
+        val next = Net.toHex(bytes)
         p.edit().putString("web_token", next).apply()
         return next
     }
+
+    fun rotateWebToken(): String = synchronized(tokenLock) { rotateWebTokenLocked() }
+
+    /** Atomically writes all preset tuning values and active preset ID in a single Editor transaction. */
+    fun applyPresetTuning(preset: Preset) {
+        p.edit()
+            .putFloat("brightness", preset.brightness.coerceIn(0.05f, 1.5f))
+            .putFloat("white_brightness", preset.whiteBrightness.coerceIn(0f, 1.5f))
+            .putFloat("saturation", preset.saturation.coerceIn(0f, 2f))
+            .putFloat("gamma", preset.gamma.coerceIn(0.5f, 3f))
+            .putInt("smoothing_ms", preset.smoothingMs.coerceIn(0, 3000))
+            .putFloat("scene_cut", preset.sceneCut.coerceIn(0.05f, 1.05f))
+            .putFloat("spread", preset.spread.coerceIn(0.15f, 1.2f))
+            .putInt("fps", preset.targetFps.coerceIn(5, 25))
+            .putFloat("min_brightness", preset.minBrightness.coerceIn(0f, 0.25f))
+            .putString("active_preset", preset.id)
+            .apply()
+    }
+
+    fun resetHuePairing() = p.edit()
+        .remove("bridge_ip")
+        .remove("app_key")
+        .remove("client_key")
+        .remove("area_id")
+        .remove("area_name")
+        .apply()
+
+    fun resetTvPairing() = p.edit()
+        .remove("tv_user")
+        .remove("tv_pass")
+        .apply()
+
+    fun resetArea() = p.edit()
+        .remove("area_id")
+        .remove("area_name")
+        .apply()
 
     fun resetPairing() = p.edit().remove("tv_user").remove("tv_pass").remove("bridge_ip").remove("app_key")
         .remove("client_key").remove("area_id").remove("area_name").apply()

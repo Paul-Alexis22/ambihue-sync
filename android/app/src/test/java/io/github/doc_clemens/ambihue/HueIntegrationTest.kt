@@ -168,4 +168,120 @@ class HueIntegrationTest {
             runCatching { server.close() }
         }
     }
+
+    @Test
+    fun netIsLocalIpLiteralAllowsPrivateRangesAndRejectsPublicOrMalformed() {
+        for (ok in listOf("127.0.0.1", "192.168.1.187", "10.0.0.5", "172.16.0.1", "::1", "fe80::1%wlan0", "[fd12:3456::1]")) {
+            assertTrue("expected local: $ok", Net.isLocalIpLiteral(ok))
+        }
+        for (bad in listOf(null, "", "8.8.8.8", "1.1.1.1", "0.0.0.0", "224.0.0.1", "999.1.1.1", "example.com", "192.168.1.1%bad/zone", "2001:db8::1")) {
+            assertFalse("expected rejected: $bad", Net.isLocalIpLiteral(bad))
+        }
+    }
+
+    @Test
+    fun hueStreamEncodePacketAndDecodeClientKeyHandleReuseAndEdgeCases() {
+        val key = HueStream.decodeClientKey("0011aabbff")
+        assertEquals(5, key.size)
+        assertEquals(0x00.toByte(), key[0])
+        assertEquals(0xff.toByte(), key[4])
+
+        for (bad in listOf("", "0", "abc", "zz11")) {
+            var threw = false
+            try { HueStream.decodeClientKey(bad) } catch (_: IllegalArgumentException) { threw = true }
+            assertTrue("expected rejection for key '$bad'", threw)
+        }
+
+        val areaBytes = "area-1".toByteArray(Charsets.US_ASCII)
+        val channels = linkedMapOf(
+            0 to floatArrayOf(1f, 0.5f, 0f),
+            1 to floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY), // short + non-finite
+        )
+        val (buf1, len1) = HueStream.encodePacket(areaBytes, 258, channels)
+        assertEquals(16 + areaBytes.size + 14, len1)
+        assertEquals("HueStream", String(buf1, 0, 9, Charsets.US_ASCII))
+        assertEquals(2.toByte(), buf1[9])
+        assertEquals(0.toByte(), buf1[10])
+        assertEquals(2.toByte(), buf1[11]) // 258 and 0xFF == 2
+        assertEquals("area-1", String(buf1, 16, areaBytes.size, Charsets.US_ASCII))
+
+        val o0 = 16 + areaBytes.size
+        assertEquals(0.toByte(), buf1[o0])
+        assertEquals(0xFF.toByte(), buf1[o0 + 1])
+        assertEquals(0xFF.toByte(), buf1[o0 + 2]) // R=1.0 -> 65535
+        assertEquals(0.toByte(), buf1[o0 + 5])
+        assertEquals(0.toByte(), buf1[o0 + 6])    // B=0.0 -> 0
+
+        val o1 = o0 + 7
+        assertEquals(1.toByte(), buf1[o1])
+        for (k in 1..6) assertEquals(0.toByte(), buf1[o1 + k]) // sanitized to 0
+
+        // Reuse buffer when size suffices
+        val (buf2, len2) = HueStream.encodePacket(areaBytes, 3, channels, buf1)
+        assertTrue(buf1 === buf2)
+        assertEquals(len1, len2)
+        assertEquals(3.toByte(), buf2[11])
+    }
+
+    @Test
+    fun restoreContinuesRestoringRemainingLightsWhenOneFailsWith500() {
+        val recorded = Collections.synchronizedList(ArrayList<RecordedReq>())
+        val server = ServerSocket(0)
+        thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                runCatching {
+                    sock.soTimeout = 3000
+                    val ins = BufferedInputStream(sock.getInputStream())
+                    fun readLine(): String? {
+                        val b = ByteArrayOutputStream()
+                        while (true) {
+                            val c = ins.read()
+                            if (c < 0) return if (b.size() == 0) null else b.toString("UTF-8")
+                            if (c == '\n'.code) return b.toString("UTF-8").trimEnd('\r')
+                            b.write(c)
+                        }
+                    }
+                    val reqLine = readLine() ?: return@runCatching
+                    val parts = reqLine.split(" ")
+                    val method = parts.getOrElse(0) { "GET" }
+                    val path = parts.getOrElse(1) { "/" }
+                    val headers = HashMap<String, String>()
+                    while (true) {
+                        val l = readLine() ?: break
+                        if (l.isEmpty()) break
+                        if (':' in l) headers[l.substringBefore(':').trim().lowercase()] = l.substringAfter(':').trim()
+                    }
+                    val len = headers["content-length"]?.toIntOrNull() ?: 0
+                    val buf = ByteArray(len); var r = 0
+                    while (r < len) { val n = ins.read(buf, r, len - r); if (n < 0) break; r += n }
+                    recorded.add(RecordedReq(method, path, headers["connection"], String(buf, 0, r, Charsets.UTF_8)))
+                    val code = if (path.endsWith("/light-fail")) 500 else 200
+                    val status = if (code == 500) "500 Internal Server Error" else "200 OK"
+                    val resp = """{"data":[]}""".toByteArray(Charsets.UTF_8)
+                    sock.getOutputStream().apply {
+                        write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${resp.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(resp); flush()
+                    }
+                }
+                runCatching { sock.close() }
+            }
+        }
+        try {
+            val hue = Hue("127.0.0.1", "k", port = server.localPort, scheme = "http")
+            val snap = Hue.Snapshot(
+                scenes = emptyList(),
+                lights = linkedMapOf(
+                    "light-fail" to JSONObject().put("on", JSONObject().put("on", false)),
+                    "light-ok" to JSONObject().put("on", JSONObject().put("on", true)),
+                ),
+            )
+            hue.restore(snap, delayMs = 0)
+            assertEquals(2, recorded.size)
+            assertTrue(recorded.any { it.path.endsWith("/light-fail") && it.connectionHeader?.lowercase() == "close" })
+            assertTrue(recorded.any { it.path.endsWith("/light-ok") && it.connectionHeader?.lowercase() == "close" })
+        } finally {
+            runCatching { server.close() }
+        }
+    }
 }

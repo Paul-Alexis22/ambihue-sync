@@ -183,8 +183,16 @@ object LightControl {
         lights: JSONObject?,
     ): Map<Int, FloatArray> {
         if (channels.isEmpty()) return channels
-        val overrides = parse(lights)
-        if (overrides.isEmpty()) return channels
+        return applyToChannels(channels, channelNames, parse(lights))
+    }
+
+    /** Zero-JSON-parse overload for hot loops using pre-parsed [overrides]. */
+    fun applyToChannels(
+        channels: Map<Int, FloatArray>,
+        channelNames: Map<Int, String>,
+        overrides: Map<String, LightTuning>,
+    ): Map<Int, FloatArray> {
+        if (channels.isEmpty() || overrides.isEmpty()) return channels
         val out = HashMap<Int, FloatArray>(channels.size)
         for ((cid, rgb) in channels) {
             val name = channelNames[cid]
@@ -204,8 +212,15 @@ object LightControl {
         lightName: String,
         points: List<FloatArray>,
         lights: JSONObject?,
+    ): Pair<Boolean, List<FloatArray>> = applyToGradientLight(lightName, points, parse(lights))
+
+    /** Zero-JSON-parse overload for hot loops using pre-parsed [overrides]. */
+    fun applyToGradientLight(
+        lightName: String,
+        points: List<FloatArray>,
+        overrides: Map<String, LightTuning>,
     ): Pair<Boolean, List<FloatArray>> {
-        val ov = parse(lights)[lightName] ?: return true to points
+        val ov = overrides[lightName] ?: return true to points
         if (!ov.enabled) return false to List(points.size) { floatArrayOf(0f, 0f, 0f) }
         if (ov.gain == 1f) return true to points
         return true to points.map { scaleRgb(it, ov.gain) }
@@ -376,11 +391,14 @@ object Presets {
         return if (d.isFinite()) d.roundToInt().coerceIn(min, max) else def.coerceIn(min, max)
     }
 
+    private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+
     private fun slugify(name: String): String {
         val normalized = Normalizer.normalize(name, Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(COMBINING_MARKS_REGEX, "")
             .lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9]+"), "_")
+            .replace(NON_ALNUM_REGEX, "_")
             .trim('_')
             .take(24)
         return "u_" + normalized.ifEmpty { "custom" }
@@ -443,18 +461,7 @@ object Presets {
     }
 
     /** Applies only the preset's tuning values and active ID (never touches pairing, mode, night or lights). */
-    fun apply(preset: Preset, prefs: Prefs) {
-        prefs.brightness = preset.brightness
-        prefs.whiteBrightness = preset.whiteBrightness
-        prefs.saturation = preset.saturation
-        prefs.gamma = preset.gamma
-        prefs.smoothingMs = preset.smoothingMs
-        prefs.sceneCut = preset.sceneCut
-        prefs.spread = preset.spread
-        prefs.fps = preset.targetFps
-        prefs.minBrightness = preset.minBrightness
-        prefs.activePreset = preset.id
-    }
+    fun apply(preset: Preset, prefs: Prefs) = prefs.applyPresetTuning(preset)
 
     fun matchesPrefs(preset: Preset, prefs: Prefs): Boolean =
         abs(preset.brightness - prefs.brightness) <= FLOAT_EPS &&

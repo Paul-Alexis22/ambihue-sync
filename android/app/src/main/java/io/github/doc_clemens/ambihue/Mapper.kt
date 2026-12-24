@@ -28,6 +28,7 @@ class Mapper(
     private val zones = HashMap<Zone, FloatArray>()
     private val mapping = HashMap<Int, List<Pair<Float, Zone>>>()
     private val tops = ArrayList<Pair<Float, Zone>>()
+    private val vbottoms = ArrayList<Pair<Zone, Float>>()
     private val hasBottom: Boolean
 
     init {
@@ -44,7 +45,14 @@ class Mapper(
             zones["bottom" to i] = floatArrayOf(if (flipBottom) -u else u, -1f)
         }
         hasBottom = nb > 0
-        if (!hasBottom) for (i in 0 until 15) zones["vbottom" to i] = floatArrayOf(-1f + (2 * i + 1f) / 15, -1f)
+        if (!hasBottom) {
+            for (i in 0 until 15) {
+                val u = -1f + (2 * i + 1f) / 15
+                val k = "vbottom" to i
+                zones[k] = floatArrayOf(u, -1f)
+                vbottoms.add(k to u)
+            }
+        }
         for ((k, p) in zones) if (k.first == "top") tops.add(p[0] to k)
         tops.sortBy { it.first }
 
@@ -160,18 +168,17 @@ class Mapper(
         val l = low("left") ?: return cols
         val r = low("right") ?: return cols
         val out = HashMap(cols)
-        for ((k, z) in zones) {
-            if (k.first != "vbottom") continue
-            val u = z[0]; val t = (u + 1) / 2
-            val side = FloatArray(3) { l[it] * (1 - t) + r[it] * t }
+        val tl = if (tops.isEmpty()) null else cols[tops.first().second]
+        val tr = if (tops.isEmpty()) null else cols[tops.last().second]
+        for ((k, u) in vbottoms) {
+            val t = (u + 1f) / 2f
+            val side = FloatArray(3) { l[it] * (1f - t) + r[it] * t }
             val top = topAt(cols, u)
-            val tl = if (tops.isEmpty()) null else cols[tops.first().second]
-            val tr = if (tops.isEmpty()) null else cols[tops.last().second]
             out[k] = if (top == null || tl == null || tr == null) side else {
                 // Coons patch: the top-edge column above, shifted by how the colour changes from top to bottom
                 // at the two sides (lowest side zones vs. top corners), blended linearly across the picture.
                 // Every column keeps its own colour, the corners match the lowest side LEDs.
-                FloatArray(3) { (top[it] + (l[it] - tl[it]) * (1 - t) + (r[it] - tr[it]) * t).coerceIn(0f, 1f) }
+                FloatArray(3) { (top[it] + (l[it] - tl[it]) * (1f - t) + (r[it] - tr[it]) * t).coerceIn(0f, 1f) }
             }
         }
         return out
@@ -179,11 +186,18 @@ class Mapper(
 
     fun map(cols: Map<Zone, FloatArray>): Map<Int, FloatArray> {
         val full = withVirtualBottom(cols)
-        return mapping.mapValues { (_, ws) ->
-            val c = FloatArray(3)
-            for ((w, k) in ws) full[k]?.let { z -> for (i in 0..2) c[i] += w * z[i] }
-            c
+        val out = HashMap<Int, FloatArray>(mapping.size)
+        for ((id, ws) in mapping) {
+            var r = 0f; var g = 0f; var b = 0f
+            for ((w, k) in ws) {
+                val z = full[k] ?: continue
+                r += w * z[0]
+                g += w * z[1]
+                b += w * z[2]
+            }
+            out[id] = floatArrayOf(r, g, b)
         }
+        return out
     }
 }
 
@@ -214,26 +228,44 @@ class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
         val safeSat = if (saturation.isFinite()) saturation.coerceIn(0f, 2f) else 1f
         val safeCut = if (sceneCut.isFinite()) sceneCut.coerceIn(0.05f, 2f) else 0.35f
         val safeMinBri = if (minBrightness.isFinite()) minBrightness.coerceIn(0f, 0.25f) else 0f
+        val tG = if (minBrightnessWarm) 0.72f else 1f
+        val tB = if (minBrightnessWarm) 0.42f else 1f
         val out = HashMap<Int, FloatArray>(target.size)
         for ((id, rawT) in target) {
-            val t = FloatArray(3) { i ->
-                val v = rawT.getOrElse(i) { 0f }
-                if (v.isFinite()) v.coerceIn(0f, 1f) else 0f
+            val rRaw = rawT.getOrElse(0) { 0f }
+            val gRaw = rawT.getOrElse(1) { 0f }
+            val bRaw = rawT.getOrElse(2) { 0f }
+            val t0 = if (rRaw.isFinite()) rRaw.coerceIn(0f, 1f) else 0f
+            val t1 = if (gRaw.isFinite()) gRaw.coerceIn(0f, 1f) else 0f
+            val t2 = if (bRaw.isFinite()) bRaw.coerceIn(0f, 1f) else 0f
+            var p = state[id]
+            if (p == null) {
+                p = floatArrayOf(t0, t1, t2)
+                state[id] = p
+            } else {
+                val jump = max(abs(t0 - p[0]), max(abs(t1 - p[1]), abs(t2 - p[2])))
+                val tau = (if (jump > safeCut) safeTauMs / 4f else safeTauMs.toFloat()) / 1000f
+                val k = if (tau > 0f) 1f - exp(-dt / tau) else 1f
+                p[0] += (t0 - p[0]) * k
+                p[1] += (t1 - p[1]) * k
+                p[2] += (t2 - p[2]) * k
             }
-            val p = state[id] ?: t.copyOf()
-            val jump = (0..2).maxOf { abs(t[it] - p[it]) }
-            val tau = (if (jump > safeCut) safeTauMs / 4f else safeTauMs.toFloat()) / 1000f
-            val k = if (tau > 0f) 1f - exp(-dt / tau) else 1f
-            val n = FloatArray(3) { p[it] + (t[it] - p[it]) * k }
-            state[id] = n
-            var (r, g, b) = Triple(n[0], n[1], n[2])
+            var r = p[0]
+            var g = p[1]
+            var b = p[2]
             if (safeSat != 1f) {
                 val y = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                r = y + (r - y) * safeSat; g = y + (g - y) * safeSat; b = y + (b - y) * safeSat
+                r = y + (r - y) * safeSat
+                g = y + (g - y) * safeSat
+                b = y + (b - y) * safeSat
             }
-            r = r.coerceIn(0f, 1f); g = g.coerceIn(0f, 1f); b = b.coerceIn(0f, 1f)
+            r = r.coerceIn(0f, 1f)
+            g = g.coerceIn(0f, 1f)
+            b = b.coerceIn(0f, 1f)
             if (safeGamma != 1f) {
-                r = r.pow(safeGamma); g = g.pow(safeGamma); b = b.pow(safeGamma)
+                r = r.pow(safeGamma)
+                g = g.pow(safeGamma)
+                b = b.pow(safeGamma)
             }
             val hi = max(r, max(g, b))
             val lo = min(r, min(g, b))
@@ -247,8 +279,6 @@ class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
                 val peak = max(outR, max(outG, outB))
                 if (peak < safeMinBri) {
                     val add = safeMinBri - peak
-                    val tG = if (minBrightnessWarm) 0.72f else 1f
-                    val tB = if (minBrightnessWarm) 0.42f else 1f
                     outR = (outR + add).coerceIn(0f, 1f)
                     outG = (outG + add * tG).coerceIn(0f, 1f)
                     outB = (outB + add * tB).coerceIn(0f, 1f)

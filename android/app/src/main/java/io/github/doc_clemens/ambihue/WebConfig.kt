@@ -3,13 +3,23 @@ package io.github.doc_clemens.ambihue
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
@@ -29,12 +39,27 @@ class WebConfig(
     private val diagnostics: SyncDiagnostics = SyncService.diagnostics,
 ) {
     private var server: ServerSocket? = null
+    private var pool: ThreadPoolExecutor? = null
     private val started = CountDownLatch(1)
+    private val cachedHtml: Pair<ByteArray, String> by lazy {
+        val bytes = htmlProvider()
+        bytes to computeHtmlCsp(bytes)
+    }
     @Volatile var boundPort: Int = port
         private set
     @Volatile private var tvPending: Pair<JointSpace, JointSpace.Pending>? = null
 
     fun start() {
+        val seq = AtomicInteger(1)
+        val exec = ThreadPoolExecutor(
+            2,
+            12,
+            30L,
+            TimeUnit.SECONDS,
+            ArrayBlockingQueue(32),
+            ThreadFactory { r -> Thread(r, "ambihue-http-${seq.getAndIncrement()}").apply { isDaemon = true } },
+        )
+        pool = exec
         thread(name = "ambihue-web", isDaemon = true) {
             try {
                 runCatching {
@@ -44,7 +69,20 @@ class WebConfig(
                     started.countDown()
                     while (!s.isClosed) {
                         val c = runCatching { s.accept() }.getOrNull() ?: break
-                        thread(isDaemon = true) { runCatching { handle(c) }; runCatching { c.close() } }
+                        try {
+                            exec.execute {
+                                try {
+                                    runCatching { handle(c) }
+                                } finally {
+                                    runCatching { c.close() }
+                                }
+                            }
+                        } catch (_: RejectedExecutionException) {
+                            runCatching {
+                                replyJson(c, 503, JSONObject().put("error", "busy"))
+                            }
+                            runCatching { c.close() }
+                        }
                     }
                 }
             } finally {
@@ -55,7 +93,11 @@ class WebConfig(
 
     internal fun awaitStart(timeoutMs: Long = 3000): Boolean = started.await(timeoutMs, TimeUnit.MILLISECONDS)
 
-    fun stop() { runCatching { server?.close() } }
+    fun stop() {
+        runCatching { server?.close() }
+        runCatching { pool?.shutdownNow() }
+        pool = null
+    }
 
     // ------------------------------------------------------------------ HTTP
     private class Req(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>, val raw: ByteArray) {
@@ -63,32 +105,47 @@ class WebConfig(
         fun json(): JSONObject = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
     }
 
-    private fun readLine(ins: java.io.InputStream): String? {
-        val b = java.io.ByteArrayOutputStream()
+    private fun readLine(ins: java.io.InputStream, maxBytes: Int = MAX_HEADER_LINE_BYTES): String? {
+        val b = ByteArrayOutputStream()
         while (true) {
             val c = ins.read()
             if (c < 0) return if (b.size() == 0) null else b.toString("UTF-8")
             if (c == '\n'.code) return b.toString("UTF-8").trimEnd('\r')
             b.write(c)
-            if (b.size() > 16384) return null
+            if (b.size() > maxBytes) return null
         }
     }
 
     private fun handle(c: Socket) {
-        c.soTimeout = 30000
-        val ins = java.io.BufferedInputStream(c.getInputStream())
-        val first = readLine(ins) ?: return
-        val headers = HashMap<String, String>()
-        while (true) {
-            val l = readLine(ins) ?: break
-            if (l.isEmpty()) break
-            if (':' in l) headers[l.substringBefore(':').trim().lowercase()] = l.substringAfter(':').trim()
-        }
+        c.soTimeout = 10_000
+        val ins = BufferedInputStream(c.getInputStream())
+        val first = readLine(ins, MAX_REQUEST_LINE_BYTES) ?: return
         val parts = first.split(" ")
-        val target = parts.getOrElse(1) { "/" }
+        if (parts.size < 2) {
+            return replyJson(c, 400, JSONObject().put("error", "bad request"))
+        }
+        val headers = HashMap<String, String>()
+        var headerCount = 0
+        while (true) {
+            val l = readLine(ins, MAX_HEADER_LINE_BYTES) ?: return replyJson(c, 400, JSONObject().put("error", "header too large"))
+            if (l.isEmpty()) break
+            if (++headerCount > MAX_HEADERS) return replyJson(c, 400, JSONObject().put("error", "too many headers"))
+            if (':' in l) headers[l.substringBefore(':').trim().lowercase(Locale.US)] = l.substringAfter(':').trim()
+        }
+        val method = parts[0].uppercase(Locale.US)
+        val target = parts[1]
         val path = target.substringBefore('?')
-        val query = target.substringAfter('?', "").split('&').filter { '=' in it }.associate {
-            URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('='), "UTF-8")
+        val rawQuery = target.substringAfter('?', "")
+        val query = HashMap<String, String>()
+        if (rawQuery.isNotEmpty()) {
+            for (pair in rawQuery.split('&')) {
+                if ('=' !in pair) continue
+                val k = runCatching { URLDecoder.decode(pair.substringBefore('='), "UTF-8") }.getOrNull()
+                    ?: return replyJson(c, 400, JSONObject().put("error", "invalid query"))
+                val v = runCatching { URLDecoder.decode(pair.substringAfter('='), "UTF-8") }.getOrNull()
+                    ?: return replyJson(c, 400, JSONObject().put("error", "invalid query"))
+                query[k] = v
+            }
         }
 
         if (!path.startsWith("/api/")) {
@@ -96,44 +153,136 @@ class WebConfig(
                 "/manifest.webmanifest" -> reply(
                     c,
                     200,
-                    MANIFEST_JSON.toByteArray(Charsets.UTF_8),
-                    "application/manifest+json; charset=utf-8"
+                    MANIFEST_BYTES,
+                    "application/manifest+json; charset=utf-8",
+                    cacheControl = "public, max-age=3600",
+                    csp = DEFAULT_API_CSP,
                 )
                 "/icon.svg" -> reply(
                     c,
                     200,
-                    ICON_SVG.toByteArray(Charsets.UTF_8),
-                    "image/svg+xml; charset=utf-8"
+                    ICON_BYTES,
+                    "image/svg+xml; charset=utf-8",
+                    cacheControl = "public, max-age=3600",
+                    csp = DEFAULT_API_CSP,
                 )
-                else -> reply(c, 200, htmlProvider(), "text/html; charset=utf-8")
+                else -> {
+                    val (htmlBytes, htmlCsp) = cachedHtml
+                    reply(
+                        c,
+                        200,
+                        htmlBytes,
+                        "text/html; charset=utf-8",
+                        cacheControl = if (query.isNotEmpty()) "no-store" else "no-cache",
+                        csp = htmlCsp,
+                    )
+                }
             }
         }
-        val token = headers["x-token"] ?: query["t"] ?: ""
-        val validToken = java.security.MessageDigest.isEqual(
-            token.toByteArray(Charsets.UTF_8),
-            prefs.webToken.toByteArray(Charsets.UTF_8)
-        )
-        if (!validToken) return replyJson(c, 403, JSONObject().put("error", "token"))
 
-        val len = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 65_536)
-        val buf = ByteArray(len); var read = 0
-        while (read < len) { val n = ins.read(buf, read, len - read); if (n < 0) break; read += n }
-        val req = Req(parts[0], path, query, headers, if (read == len) buf else buf.copyOf(read))
+        val apiExtra = "Vary: Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site\r\n"
+
+        // Fetch Metadata resource isolation before authentication check
+        val secFetchSite = headers["sec-fetch-site"]
+        if (secFetchSite != null && secFetchSite.equals("cross-site", ignoreCase = true)) {
+            return replyJson(c, 403, JSONObject().put("error", "cross-site"), extraHeaders = apiExtra)
+        }
+
+        // Enforce expected HTTP method per API endpoint
+        val expectedMethod = when (path) {
+            in GET_ENDPOINTS -> "GET"
+            in POST_ENDPOINTS -> "POST"
+            else -> null
+        }
+        if (expectedMethod != null && method != expectedMethod) {
+            return replyJson(
+                c,
+                405,
+                JSONObject().put("error", "method not allowed"),
+                extraHeaders = "${apiExtra}Allow: $expectedMethod\r\n",
+            )
+        }
+
+        val token = headers["x-token"] ?: query["t"] ?: ""
+        val validToken = MessageDigest.isEqual(
+            token.toByteArray(Charsets.UTF_8),
+            prefs.webToken.toByteArray(Charsets.UTF_8),
+        )
+        if (!validToken) return replyJson(c, 403, JSONObject().put("error", "token"), extraHeaders = apiExtra)
+
+        val clHeader = headers["content-length"]
+        val len = if (clHeader != null) {
+            val parsed = clHeader.toIntOrNull()
+                ?: return replyJson(c, 400, JSONObject().put("error", "invalid content-length"), extraHeaders = apiExtra)
+            if (parsed < 0) return replyJson(c, 400, JSONObject().put("error", "invalid content-length"), extraHeaders = apiExtra)
+            if (parsed > MAX_BODY_BYTES) return replyJson(c, 413, JSONObject().put("error", "payload too large"), extraHeaders = apiExtra)
+            parsed
+        } else {
+            0
+        }
+        val buf = ByteArray(len)
+        var read = 0
+        while (read < len) {
+            val n = ins.read(buf, read, len - read)
+            if (n < 0) break
+            read += n
+        }
+        val req = Req(method, path, query, headers, if (read == len) buf else buf.copyOf(read))
 
         val out = runCatching { api(req) }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: it.javaClass.simpleName) }
-        replyJson(c, 200, out)
+        replyJson(c, 200, out, extraHeaders = apiExtra)
     }
 
-    private fun reply(c: Socket, code: Int, body: ByteArray, type: String) {
-        val status = when (code) { 200 -> "200 OK"; 403 -> "403 Forbidden"; else -> "$code" }
+    private fun reply(
+        c: Socket,
+        code: Int,
+        body: ByteArray,
+        type: String,
+        cacheControl: String = "no-store",
+        csp: String = DEFAULT_API_CSP,
+        extraHeaders: String = "",
+    ) {
+        val status = when (code) {
+            200 -> "200 OK"
+            400 -> "400 Bad Request"
+            403 -> "403 Forbidden"
+            405 -> "405 Method Not Allowed"
+            413 -> "413 Payload Too Large"
+            503 -> "503 Service Unavailable"
+            else -> "$code"
+        }
+        val header = buildString {
+            append("HTTP/1.1 ").append(status).append("\r\n")
+            append("Content-Type: ").append(type).append("\r\n")
+            append("Cache-Control: ").append(cacheControl).append("\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: DENY\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
+            append("Permissions-Policy: camera=(), geolocation=(), microphone=(), payment=(), usb=()\r\n")
+            append("Cross-Origin-Resource-Policy: same-origin\r\n")
+            append("Cross-Origin-Opener-Policy: same-origin\r\n")
+            append("Content-Security-Policy: ").append(csp).append("\r\n")
+            if (extraHeaders.isNotEmpty()) append(extraHeaders)
+            append("Content-Length: ").append(body.size).append("\r\n")
+            append("Connection: close\r\n\r\n")
+        }
         c.getOutputStream().apply {
-            write(("HTTP/1.1 $status\r\nContent-Type: $type\r\nCache-Control: no-store\r\n" +
-                "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray())
-            write(body); flush()
+            write(header.toByteArray(Charsets.UTF_8))
+            write(body)
+            flush()
         }
     }
 
-    private fun replyJson(c: Socket, code: Int, j: JSONObject) = reply(c, code, j.toString().toByteArray(), "application/json")
+    private fun replyJson(c: Socket, code: Int, j: JSONObject, extraHeaders: String = "") =
+        reply(
+            c,
+            code,
+            j.toString().toByteArray(Charsets.UTF_8),
+            "application/json; charset=utf-8",
+            cacheControl = "no-store",
+            csp = DEFAULT_API_CSP,
+            extraHeaders = extraHeaders,
+        )
 
     // ------------------------------------------------------------------ API
     private fun hue() = Hue(prefs.bridgeIp ?: throw IllegalStateException("bridge not paired"), prefs.appKey)
@@ -148,12 +297,12 @@ class WebConfig(
 
         "/api/hue/pair" -> {
             val rawIp = r.json().optString("ip").trim().ifEmpty { prefs.bridgeIp ?: throw IllegalStateException("no bridge ip") }
-            val ip = rawIp.substringBefore('%').removeSurrounding("[", "]")
-            require(Regex("^[0-9a-fA-F.:]{3,45}$").matches(ip)) { "invalid bridge ip" }
+            val ip = Net.normalizeIpLiteral(rawIp) ?: throw IllegalArgumentException("invalid bridge ip")
+            require(Net.isLocalIpLiteral(ip)) { "invalid or non-local bridge ip" }
             val res = Hue(ip).tryPair()
             if (res != null) {
                 prefs.bridgeIp = ip; prefs.appKey = res.first; prefs.clientKey = res.second
-                prefs.areaId = null; prefs.areaName = null
+                prefs.resetArea()
             }
             JSONObject().put("ok", res != null)
         }
@@ -203,7 +352,7 @@ class WebConfig(
         }
 
         "/api/area" -> {
-            val id = r.json().getString("id")
+            val id = (r.json().opt("id") as? String)?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("invalid area id")
             val hue = hue()
             val a = hue.areas().firstOrNull { it.id == id } ?: throw IllegalStateException("area not found")
             prefs.areaId = a.id; prefs.areaName = a.name
@@ -215,7 +364,9 @@ class WebConfig(
 
         "/api/tv/grant" -> {
             val (js, p) = tvPending ?: throw IllegalStateException("no pairing in progress")
-            val ok = js.pairGrant(p, r.json().getString("pin").trim())
+            val pin = (r.json().opt("pin") as? String)?.trim() ?: throw IllegalArgumentException("invalid pin")
+            require(PIN_REGEX.matches(pin)) { "invalid pin" }
+            val ok = js.pairGrant(p, pin)
             if (ok) { prefs.tvHost = js.host; prefs.tvUser = js.user; prefs.tvPass = js.pass; tvPending = null }
             JSONObject().put("ok", ok)
         }
@@ -337,9 +488,9 @@ class WebConfig(
 
         "/api/reset" -> {
             when (r.json().optString("what")) {
-                "hue" -> { prefs.bridgeIp = null; prefs.appKey = null; prefs.clientKey = null; prefs.areaId = null; prefs.areaName = null }
-                "tv" -> { prefs.tvUser = null; prefs.tvPass = null }
-                "area" -> { prefs.areaId = null; prefs.areaName = null }
+                "hue" -> prefs.resetHuePairing()
+                "tv" -> prefs.resetTvPairing()
+                "area" -> prefs.resetArea()
                 "all" -> prefs.resetPairing()
             }
             JSONObject().put("ok", true)
@@ -411,6 +562,55 @@ class WebConfig(
 
     companion object {
         const val PORT = 8099
+        private const val MAX_REQUEST_LINE_BYTES = 4096
+        private const val MAX_HEADER_LINE_BYTES = 16_384
+        private const val MAX_HEADERS = 64
+        private const val MAX_BODY_BYTES = 65_536
+        private const val DEFAULT_API_CSP = "default-src 'none'; frame-ancestors 'none'"
+        private val PIN_REGEX = Regex("^\\d{4}$")
+
+        private val GET_ENDPOINTS = setOf(
+            "/api/state",
+            "/api/areas",
+            "/api/lights",
+            "/api/strips",
+            "/api/config/export",
+            "/api/diagnostics",
+        )
+
+        private val POST_ENDPOINTS = setOf(
+            "/api/hue/discover",
+            "/api/hue/pair",
+            "/api/area",
+            "/api/tv/request",
+            "/api/tv/grant",
+            "/api/settings",
+            "/api/preset/apply",
+            "/api/preset/save",
+            "/api/preset/delete",
+            "/api/config/import",
+            "/api/diagnostics/reset",
+            "/api/token/rotate",
+            "/api/reset",
+        )
+
+        internal fun computeHtmlCsp(htmlBytes: ByteArray): String {
+            val html = String(htmlBytes, Charsets.UTF_8)
+            val openTag = "<script>"
+            val closeTag = "</script>"
+            val start = html.indexOf(openTag)
+            val end = html.lastIndexOf(closeTag)
+            val scriptSrc = if (start >= 0 && end > start + openTag.length) {
+                val script = html.substring(start + openTag.length, end).replace("\r\n", "\n")
+                val digest = MessageDigest.getInstance("SHA-256").digest(script.toByteArray(Charsets.UTF_8))
+                val hash = Base64.getEncoder().encodeToString(digest)
+                "'sha256-$hash'"
+            } else {
+                "'none'"
+            }
+            return "default-src 'none'; script-src $scriptSrc; style-src 'unsafe-inline'; img-src 'self' data:; " +
+                "connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        }
 
         val MANIFEST_JSON: String = """
             {
@@ -431,6 +631,8 @@ class WebConfig(
             }
         """.trimIndent()
 
+        private val MANIFEST_BYTES: ByteArray = MANIFEST_JSON.toByteArray(Charsets.UTF_8)
+
         val ICON_SVG: String = """
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
               <defs>
@@ -447,6 +649,8 @@ class WebConfig(
             </svg>
         """.trimIndent()
 
+        private val ICON_BYTES: ByteArray = ICON_SVG.toByteArray(Charsets.UTF_8)
+
         fun localIp(): String? = runCatching {
             NetworkInterface.getNetworkInterfaces().toList()
                 .filter { it.isUp && !it.isLoopback }
@@ -455,9 +659,9 @@ class WebConfig(
                 .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
         }.getOrNull()
 
-        fun address(ctx: Context): String? = localIp()?.let { "http://$it:$PORT" }
+        fun address(): String? = localIp()?.let { "http://$it:$PORT" }
 
         /** What the QR code on the TV points to. */
-        fun setupUrl(ctx: Context, prefs: Prefs): String? = address(ctx)?.let { "$it/?t=${prefs.webToken}" }
+        fun setupUrl(prefs: Prefs): String? = address()?.let { "$it/?t=${prefs.webToken}" }
     }
 }

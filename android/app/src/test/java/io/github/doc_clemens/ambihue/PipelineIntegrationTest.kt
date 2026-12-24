@@ -179,6 +179,74 @@ class PipelineIntegrationTest {
         }
     }
 
+    @Test
+    fun gradientDriverRetriesAfterHttp500AndSanitizesBadChannels() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val received = Collections.synchronizedList(ArrayList<String>())
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val t = thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                runCatching {
+                    sock.soTimeout = 3000
+                    val ins = BufferedInputStream(sock.getInputStream())
+                    val headers = readHeaders(ins) ?: return@runCatching
+                    val len = headers["content-length"]?.toIntOrNull() ?: 0
+                    val buf = ByteArray(len)
+                    var read = 0
+                    while (read < len) { val n = ins.read(buf, read, len - read); if (n < 0) break; read += n }
+                    received.add(String(buf, 0, read, Charsets.UTF_8))
+                    val failFirst = attempts.incrementAndGet() == 1
+                    val status = if (failFirst) "500 Internal Server Error" else "200 OK"
+                    val resp = """{"data":[]}""".toByteArray()
+                    sock.getOutputStream().apply {
+                        write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${resp.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(resp); flush()
+                    }
+                }
+                runCatching { sock.close() }
+            }
+        }
+        try {
+            val hue = Hue("127.0.0.1", "test-key", port = port, scheme = "http")
+            val driver = GradientDriver(hue, "strip-2")
+            val dirty = listOf(floatArrayOf(Float.NaN, 0.5f), floatArrayOf(1f, Float.POSITIVE_INFINITY, 0f))
+
+            assertFalse("500 response must return false", driver.send(dirty, durationMs = 200, enabled = true))
+            assertEquals(1, received.size)
+            assertTrue("Identical frame must retry after 500", driver.send(dirty, durationMs = 200, enabled = true))
+            assertEquals(2, received.size)
+            assertFalse("Now cached after 200 OK", driver.send(dirty, durationMs = 200, enabled = true))
+            assertEquals(2, received.size)
+        } finally {
+            runCatching { server.close() }
+            t.join(1000)
+        }
+    }
+
+    @Test
+    fun lightControlPreParsedOverloadsMatchJsonOverloads() {
+        val lights = LightControl.mergeLightPatch(null, trailingLight, enabled = false, gain = 1.0f)
+            .let { LightControl.mergeLightPatch(it, "Mur gauche Amp Gauche", enabled = true, gain = 0.5f) }
+        val overrides = LightControl.parse(lights)
+        val channels = mapOf(
+            0 to floatArrayOf(0.8f, 0.4f, 0.2f),
+            1 to floatArrayOf(0.6f, 0.6f, 0.6f),
+            2 to floatArrayOf(0.4f, 0.8f, 0.2f),
+        )
+        val byJson = LightControl.applyToChannels(channels, names, lights)
+        val byMap = LightControl.applyToChannels(channels, names, overrides)
+        for (id in 0..2) {
+            for (c in 0..2) assertEquals(byJson.getValue(id)[c], byMap.getValue(id)[c], eps)
+        }
+        val pts = listOf(floatArrayOf(0.8f, 0.4f, 0.2f))
+        val (eJ, pJ) = LightControl.applyToGradientLight("Mur gauche Amp Gauche", pts, lights)
+        val (eM, pM) = LightControl.applyToGradientLight("Mur gauche Amp Gauche", pts, overrides)
+        assertEquals(eJ, eM)
+        for (c in 0..2) assertEquals(pJ[0][c], pM[0][c], eps)
+    }
+
     private fun handlePut(sock: Socket, out: MutableList<String>) {
         sock.soTimeout = 3000
         val ins = BufferedInputStream(sock.getInputStream())

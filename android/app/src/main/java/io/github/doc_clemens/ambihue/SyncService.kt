@@ -29,8 +29,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     private val screenOn = AtomicBoolean(true)
     private var worker: Thread? = null
     private var web: WebConfig? = null
-    @Volatile private var mapperDirty = false
-    @Volatile private var sessionDirty = false
+    private val mapperDirty = AtomicBoolean(false)
+    private val sessionDirty = AtomicBoolean(false)
+    private val prefsDirty = AtomicBoolean(true)
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -70,15 +71,20 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
         when (PrefClassifier.classify(key)) {
             PrefImpact.RESTART_SESSION -> {
-                sessionDirty = true
-                mapperDirty = true
+                sessionDirty.set(true)
+                mapperDirty.set(true)
+                prefsDirty.set(true)
                 worker?.interrupt()
             }
             PrefImpact.REBUILD_MAPPER -> {
-                mapperDirty = true
+                mapperDirty.set(true)
+                prefsDirty.set(true)
                 worker?.interrupt()
             }
-            PrefImpact.WAKE_ONLY -> worker?.interrupt()
+            PrefImpact.WAKE_ONLY -> {
+                prefsDirty.set(true)
+                worker?.interrupt()
+            }
             PrefImpact.NONE -> Unit
         }
     }
@@ -119,11 +125,6 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         tv.ambilightOn() ?: tv.readLayer("processed").values.any { it[0] + it[1] + it[2] > 0.01f }
 
     /**
-     * Where colours go: channels of normal lights via the entertainment stream (25/s), gradient strips via REST
-     * with 5 points (~5/s). If an area holds only gradient strips no stream is started at all.
-     */
-    /** Gradient strips set to 5 points (default) go via REST; strips set to 3 stay in the fast stream. */
-    /**
      * "precise": gradient strips get 5 colour points via the normal Hue API (finer, but slower and it shares the
      * Zigbee network with the stream). "fast" (default): everything through the entertainment stream (3 segments).
      */
@@ -143,24 +144,39 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         private var restThread: Thread? = null
 
         fun start() {
-            if (streamIds.isNotEmpty()) stream = HueStream(hue, area, prefs.clientKey!!).also { it.start() }
-            else snapshot = runCatching { hue.snapshot(area) }.getOrNull()
+            if (streamIds.isNotEmpty()) {
+                val clientKey = prefs.clientKey?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue client key missing")
+                stream = HueStream(hue, area, clientKey).also { it.start() }
+            } else {
+                snapshot = runCatching { hue.snapshot(area) }.getOrNull()
+            }
             if (gradients.isEmpty()) restRate.set(0f)
-            if (gradients.isNotEmpty()) restThread = Thread {
-                var sent = 0; var t = System.currentTimeMillis()
+            if (gradients.isNotEmpty()) restThread = Thread({
+                var sent = 0
+                var tNs = System.nanoTime()
+                val intervalNs = REST_INTERVAL_MS * 1_000_000L
+                val statWindowNs = 5_000_000_000L
                 while (alive.get()) {
-                    val t0 = System.currentTimeMillis()
-                    for ((n, d) in gradients) points.get()[n]?.let { (en, pts) ->
+                    val t0Ns = System.nanoTime()
+                    val currentPts = points.get()
+                    for ((n, d) in gradients) currentPts[n]?.let { (en, pts) ->
                         if (runCatching { d.send(pts, (REST_INTERVAL_MS + 50).toInt(), en) }.getOrDefault(false)) sent++
                     }
-                    if (t0 - t > 5000) { restRate.set(sent * 1000f / (t0 - t) / gradients.size); sent = 0; t = t0 }
-                    val wait = REST_INTERVAL_MS - (System.currentTimeMillis() - t0)
-                    if (wait > 0) try { Thread.sleep(wait) } catch (_: InterruptedException) {}
+                    if (t0Ns - tNs > statWindowNs) {
+                        restRate.set(sent * 1e9f / (t0Ns - tNs) / gradients.size)
+                        sent = 0
+                        tNs = t0Ns
+                    }
+                    val waitMs = (intervalNs - (System.nanoTime() - t0Ns)) / 1_000_000L
+                    if (waitMs > 0) try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
                 }
-            }.apply { start() }
+            }, "ambihue-rest").apply { isDaemon = true; start() }
         }
 
-        fun sendStream(c: Map<Int, FloatArray>) { stream?.send(c.filterKeys { it in streamIds }) }
+        fun sendStream(c: Map<Int, FloatArray>) {
+            val payload = if (gradients.isEmpty() && c.keys.all { it in streamIds }) c else c.filterKeys { it in streamIds }
+            stream?.send(payload)
+        }
         fun sendPoints(p: Map<String, Pair<Boolean, List<FloatArray>>>) = points.set(p)
 
         fun stop() {
@@ -187,8 +203,10 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     }
 
     private fun streamSession(tv: JointSpace) {
-        val hue = Hue(prefs.bridgeIp!!, prefs.appKey)
-        val area = hue.areas().firstOrNull { it.id == prefs.areaId } ?: throw IllegalStateException("entertainment area not found")
+        val bridgeIp = prefs.bridgeIp?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue bridge IP missing")
+        val areaId = prefs.areaId?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("entertainment area not configured")
+        val hue = Hue(bridgeIp, prefs.appKey)
+        val area = hue.areas().firstOrNull { it.id == areaId } ?: throw IllegalStateException("entertainment area not found")
         val out = Output(hue, area)
         val names = out.names
         knownLights.set(names.values.distinct())
@@ -202,93 +220,146 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 (Mapper(topo, pc, emptyMap(), org.json.JSONObject(), prefs.tvWidthCm, spread = prefs.spread, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to pids)
         }
         var (mapper, pm) = mappers()
-        mapperDirty = false
-        sessionDirty = false
+        mapperDirty.set(false)
+        sessionDirty.set(false)
+        prefsDirty.set(true)
         val smoother = Smoother()
         val pointSmoother = Smoother()
         out.start()
+        lastError.set("")
         status.set(Status.SYNCING)
         diagnostics.recordSessionStart()
-        val latest = AtomicReference<Map<Zone, FloatArray>>(emptyMap())
+        val latest = AtomicReference<Map<Zone, FloatArray>?>(null)
         val active = AtomicBoolean(true)
 
         // reader: newest TV colours, at most 25 reads/s (only GETs – never write to the TV)
-        val reader = Thread {
-            var lastCheck = 0L
-            var useMeasuredUntil = 0L
+        val reader = Thread({
+            var lastCheckNs = 0L
+            var useMeasuredUntilNs = 0L
             var prevCols: Map<Zone, FloatArray> = emptyMap()
+            val checkIntervalNs = 1_500_000_000L
+            val recheckProcessedNs = 3_000_000_000L
             while (active.get()) {
-                val t0 = System.currentTimeMillis()
+                val t0Ns = System.nanoTime()
                 try {
                     // "processed" (colours after Ambilight styling) is all-zero on some models even when the
                     // LEDs are lit; then use "measured" (picture edge colours), re-checking processed every 3 s.
                     var src = "processed"
-                    var cols = if (t0 < useMeasuredUntil) emptyMap() else tv.readLayer("processed")
+                    var cols = if (t0Ns < useMeasuredUntilNs) emptyMap() else tv.readLayer("processed")
                     if (cols.values.all { it[0] + it[1] + it[2] < 0.01f }) {
-                        if (t0 >= useMeasuredUntil) useMeasuredUntil = t0 + 3000
+                        if (t0Ns >= useMeasuredUntilNs) useMeasuredUntilNs = t0Ns + recheckProcessedNs
                         src = "measured"
                         cols = tv.readLayer("measured")
                     }
                     val changed = !SyncDiagnostics.framesEqual(prevCols, cols)
                     prevCols = cols
-                    diagnostics.recordRead(src, System.currentTimeMillis() - t0, changed)
+                    val latencyMs = ((System.nanoTime() - t0Ns) / 1_000_000L).coerceAtLeast(0L)
+                    diagnostics.recordRead(src, latencyMs, changed)
                     latest.set(cols)
-                    if (prefs.mode == "ambilight" && t0 - lastCheck > 1500) {
-                        lastCheck = t0
+                    if (prefs.mode == "ambilight" && t0Ns - lastCheckNs > checkIntervalNs) {
+                        lastCheckNs = t0Ns
                         if (!ambilightOn(tv)) active.set(false)
                     }
                 } catch (e: Exception) {
                     diagnostics.recordReadError(e.message ?: e.javaClass.simpleName)
                     try { Thread.sleep(500) } catch (_: InterruptedException) {}
                 }
-                val wait = (1000L / prefs.fps.coerceIn(5, 25)) - (System.currentTimeMillis() - t0)
-                if (wait > 0) try { Thread.sleep(wait) } catch (_: InterruptedException) {}
+                val frameNs = 1_000_000_000L / prefs.fps.coerceIn(5, 25)
+                val waitMs = (frameNs - (System.nanoTime() - t0Ns)) / 1_000_000L
+                if (waitMs > 0) try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
             }
-        }.apply { start() }
+        }, "ambihue-reader").apply { isDaemon = true; start() }
 
         try {
-            var frames = 0; var tStat = System.currentTimeMillis()
-            while (running.get() && active.get() && screenOn.get() && prefs.mode != "off") {
-                val t0 = System.currentTimeMillis()
-                if (sessionDirty || prefs.areaId != area.id || out.outdated()) break
-                if (mapperDirty) {
-                    mapperDirty = false
+            var smoothingMs = prefs.smoothingMs
+            var brightness = prefs.brightness
+            var whiteBrightness = prefs.whiteBrightness
+            var saturation = prefs.saturation
+            var sceneCut = prefs.sceneCut
+            var gamma = prefs.gamma
+            var minBrightness = prefs.minBrightness
+            var minBrightnessWarm = prefs.minBrightnessWarm
+            var preserveHue = prefs.preserveHue
+            var targetFps = prefs.fps.coerceIn(5, 25)
+            var nightConfig = prefs.nightConfig
+            var lightsCfg = prefs.lights
+            var lightOverrides = LightControl.parse(lightsCfg)
+            var cachedMinuteOfDay = if (nightConfig.enabled) NightSchedule.currentMinutesOfDay() else 0
+            var lastMinuteCheckNs = System.nanoTime()
+            var mode = prefs.mode
+
+            var frames = 0
+            var tStatNs = System.nanoTime()
+            val statWindowNs = 5_000_000_000L
+            while (running.get() && active.get() && screenOn.get()) {
+                val t0Ns = System.nanoTime()
+                if (sessionDirty.get() || prefs.areaId != area.id || out.outdated()) break
+                if (prefsDirty.getAndSet(false)) {
+                    mode = prefs.mode
+                    smoothingMs = prefs.smoothingMs
+                    brightness = prefs.brightness
+                    whiteBrightness = prefs.whiteBrightness
+                    saturation = prefs.saturation
+                    sceneCut = prefs.sceneCut
+                    gamma = prefs.gamma
+                    minBrightness = prefs.minBrightness
+                    minBrightnessWarm = prefs.minBrightnessWarm
+                    preserveHue = prefs.preserveHue
+                    targetFps = prefs.fps.coerceIn(5, 25)
+                    nightConfig = prefs.nightConfig
+                    lightsCfg = prefs.lights
+                    lightOverrides = LightControl.parse(lightsCfg)
+                    if (nightConfig.enabled) {
+                        cachedMinuteOfDay = NightSchedule.currentMinutesOfDay()
+                        lastMinuteCheckNs = t0Ns
+                    }
+                }
+                if (mode == "off") break
+                if (mapperDirty.getAndSet(false)) {
                     val m = mappers(); mapper = m.first; pm = m.second
                 }
                 Thread.interrupted() // clear interrupts from pref changes
                 val cols = latest.get()
-                val (nBri, nWhite) = NightSchedule.effectiveMultipliers(NightSchedule.currentMinutesOfDay(), prefs.nightConfig)
-                val effBri = prefs.brightness * nBri
-                val effWhite = prefs.whiteBrightness * nWhite
-                val minBri = prefs.minBrightness
-                val minWarm = prefs.minBrightnessWarm
-                val preserveHue = prefs.preserveHue
-                val lightsCfg = prefs.lights
+                if (cols == null) {
+                    try { Thread.sleep(20) } catch (_: InterruptedException) {}
+                    continue
+                }
+                if (nightConfig.enabled && t0Ns - lastMinuteCheckNs >= 1_000_000_000L) {
+                    cachedMinuteOfDay = NightSchedule.currentMinutesOfDay()
+                    lastMinuteCheckNs = t0Ns
+                }
+                val (nBri, nWhite) = if (nightConfig.enabled) {
+                    NightSchedule.effectiveMultipliers(cachedMinuteOfDay, nightConfig)
+                } else {
+                    1f to 1f
+                }
+                val effBri = brightness * nBri
+                val effWhite = whiteBrightness * nWhite
                 val smoothed = smoother.step(
                     mapper.map(cols),
-                    prefs.smoothingMs,
+                    smoothingMs,
                     effBri,
-                    prefs.saturation,
-                    prefs.sceneCut,
-                    prefs.gamma,
+                    saturation,
+                    sceneCut,
+                    gamma,
                     effWhite,
-                    minBri,
-                    minWarm,
+                    minBrightness,
+                    minBrightnessWarm,
                     preserveHue,
                 )
-                out.sendStream(LightControl.applyToChannels(smoothed, names, lightsCfg))
+                out.sendStream(LightControl.applyToChannels(smoothed, names, lightOverrides))
                 diagnostics.recordSend()
                 if (out.gradients.isNotEmpty()) {
                     val pc = pointSmoother.step(
                         pm.first.map(cols),
-                        prefs.smoothingMs,
+                        smoothingMs,
                         effBri,
-                        prefs.saturation,
-                        prefs.sceneCut,
-                        prefs.gamma,
+                        saturation,
+                        sceneCut,
+                        gamma,
                         effWhite,
-                        minBri,
-                        minWarm,
+                        minBrightness,
+                        minBrightnessWarm,
                         preserveHue,
                     )
                     val byLight = HashMap<String, Array<FloatArray>>()
@@ -296,14 +367,19 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     out.sendPoints(
                         byLight.mapValues { (n, v) ->
                             val ordered = if (lightsCfg.optJSONObject(n)?.optBoolean("reverse") == true) v.reversed() else v.toList()
-                            LightControl.applyToGradientLight(n, ordered, lightsCfg)
+                            LightControl.applyToGradientLight(n, ordered, lightOverrides)
                         }
                     )
                 }
                 frames++
-                if (t0 - tStat > 5000) { fps.set(frames * 1000f / (t0 - tStat)); frames = 0; tStat = t0 }
-                val wait = (1000L / prefs.fps.coerceIn(5, 25)) - (System.currentTimeMillis() - t0)
-                if (wait > 0) try { Thread.sleep(wait) } catch (_: InterruptedException) {}
+                if (t0Ns - tStatNs > statWindowNs) {
+                    fps.set(frames * 1e9f / (t0Ns - tStatNs))
+                    frames = 0
+                    tStatNs = t0Ns
+                }
+                val frameNs = 1_000_000_000L / targetFps
+                val waitMs = (frameNs - (System.nanoTime() - t0Ns)) / 1_000_000L
+                if (waitMs > 0) try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
             }
         } finally {
             active.set(false)
@@ -311,6 +387,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             runCatching { reader.join(500) }
             out.stop()
             diagnostics.recordSessionStop()
+            fps.set(0f)
+            restRate.set(0f)
             status.set(Status.IDLE)
         }
     }

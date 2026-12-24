@@ -16,6 +16,8 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.view.animation.LinearInterpolator
@@ -40,9 +42,19 @@ class MainActivity : Activity() {
     private lateinit var pill: TextView
     private lateinit var url: TextView
     private lateinit var qr: ImageView
+    private lateinit var gradientView: GradientView
     private var shownUrl: String? = null
+    private var cachedIp: String? = null
+    private var cachedIpAtMs: Long = 0L
     private val ui = Handler(Looper.getMainLooper())
     private val t = Net::t
+
+    private val refreshRunnable = object : Runnable {
+        override fun run() {
+            refresh()
+            ui.postDelayed(this, 1000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,7 +87,7 @@ class MainActivity : Activity() {
             addView(qr, FrameLayout.LayoutParams(dp(260), dp(260)))
         }
         // soft shadow drawn around the card (elevation shadows looked clipped on the TV)
-        val shadowed = SoftShadowFrame(this, dp(32).toFloat(), dp(28).toFloat(), dp(10).toFloat()).apply {
+        val shadowed = SoftShadowFrame(this, radius = dp(32).toFloat(), blur = dp(28).toFloat(), dy = dp(10).toFloat()).apply {
             setPadding(dp(48), dp(48), dp(48), dp(48))
             addView(card, FrameLayout.LayoutParams(-2, -2))
         }
@@ -88,11 +100,11 @@ class MainActivity : Activity() {
             addView(shadowed, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(16) })
         }
 
+        gradientView = GradientView(this)
         setContentView(FrameLayout(this).apply {
-            addView(GradientView(this@MainActivity), FrameLayout.LayoutParams(-1, -1))
+            addView(gradientView, FrameLayout.LayoutParams(-1, -1))
             addView(row, FrameLayout.LayoutParams(-1, -1))
         })
-        ui.post(object : Runnable { override fun run() { refresh(); ui.postDelayed(this, 1000) } })
     }
 
     private fun text(size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
@@ -100,11 +112,36 @@ class MainActivity : Activity() {
         typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
     }
 
-    override fun onResume() { super.onResume(); visible = true }
-    override fun onPause() { visible = false; super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        visible = true
+        gradientView.resumeAnim()
+        ui.removeCallbacks(refreshRunnable)
+        ui.post(refreshRunnable)
+    }
+
+    override fun onPause() {
+        visible = false
+        ui.removeCallbacks(refreshRunnable)
+        gradientView.pauseAnim()
+        super.onPause()
+    }
+
+    private fun setupUrlCached(): String? {
+        val now = SystemClock.elapsedRealtime()
+        val ip = if (cachedIp != null && now - cachedIpAtMs < 5000L) {
+            cachedIp
+        } else {
+            WebConfig.localIp().also {
+                cachedIp = it
+                cachedIpAtMs = now
+            }
+        }
+        return ip?.let { "http://$it:${WebConfig.PORT}/?t=${prefs.webToken}" }
+    }
 
     private fun refresh() {
-        val u = WebConfig.setupUrl(this, prefs)
+        val u = setupUrlCached()
         if (u != shownUrl) {
             shownUrl = u
             if (u != null) qr.setImageBitmap(qrBitmap(u, 520)) else qr.setImageDrawable(null)
@@ -150,61 +187,111 @@ class MainActivity : Activity() {
             val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(24, 24, 32) }
+            val w = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            val rect = RectF()
             fun finder(x: Int, y: Int) = (x < 7 && y < 7) || (x >= n - 7 && y < 7) || (x < 7 && y >= n - 7)
             for (y in 0 until n) for (x in 0 until n) {
                 if (!m[x, y] || finder(x, y)) continue
                 c.drawCircle((x + .5f) * cell, (y + .5f) * cell, cell * 0.46f, p)
             }
             for ((fx, fy) in listOf(0 to 0, n - 7 to 0, 0 to n - 7)) {
-                val o = RectF(fx * cell, fy * cell, (fx + 7) * cell, (fy + 7) * cell)
-                c.drawRoundRect(o, cell * 2.2f, cell * 2.2f, p)
-                val w = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-                c.drawRoundRect(RectF(o.left + cell, o.top + cell, o.right - cell, o.bottom - cell), cell * 1.6f, cell * 1.6f, w)
-                c.drawRoundRect(RectF(o.left + 2 * cell, o.top + 2 * cell, o.right - 2 * cell, o.bottom - 2 * cell), cell * 1.1f, cell * 1.1f, p)
+                val left = fx * cell; val top = fy * cell; val right = (fx + 7) * cell; val bottom = (fy + 7) * cell
+                rect.set(left, top, right, bottom)
+                c.drawRoundRect(rect, cell * 2.2f, cell * 2.2f, p)
+                rect.set(left + cell, top + cell, right - cell, bottom - cell)
+                c.drawRoundRect(rect, cell * 1.6f, cell * 1.6f, w)
+                rect.set(left + 2 * cell, top + 2 * cell, right - 2 * cell, bottom - 2 * cell)
+                c.drawRoundRect(rect, cell * 1.1f, cell * 1.1f, p)
             }
             return bmp
         }
     }
 }
 
-/** Soft, slowly drifting gradient background. */
-class GradientView(ctx: Context) : View(ctx) {
+/** Soft, slowly drifting gradient background with zero per-frame allocations. */
+class GradientView @JvmOverloads constructor(
+    ctx: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+) : View(ctx, attrs, defStyleAttr) {
     private var phase = 0f
+    private val baseColors = intArrayOf(Color.rgb(32, 33, 84), Color.rgb(74, 42, 120), Color.rgb(18, 70, 110))
+    private val blobColors = intArrayOf(
+        Color.argb(150, 255, 110, 90),
+        Color.argb(140, 60, 160, 255),
+        Color.argb(110, 170, 90, 255),
+    )
+    private val blobRadii = FloatArray(3)
     private val base = Paint()
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val blobPaints = Array(3) { Paint(Paint.ANTI_ALIAS_FLAG) }
     private val anim = ValueAnimator.ofFloat(0f, (2 * Math.PI).toFloat()).apply {
         duration = 40_000; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
         addUpdateListener { phase = it.animatedValue as Float; invalidate() }
     }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
+    fun resumeAnim() {
+        if (!anim.isStarted) anim.start() else if (anim.isPaused) anim.resume()
+    }
+
+    fun pauseAnim() {
+        if (anim.isStarted && !anim.isPaused) anim.pause()
+    }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); resumeAnim() }
     override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+        val wf = w.toFloat()
+        val hf = h.toFloat()
+        base.shader = LinearGradient(0f, 0f, wf, hf, baseColors, null, Shader.TileMode.CLAMP)
+        blobRadii[0] = wf * 0.55f
+        blobRadii[1] = wf * 0.50f
+        blobRadii[2] = wf * 0.40f
+        for (i in 0..2) {
+            blobPaints[i].shader = RadialGradient(0f, 0f, blobRadii[i], blobColors[i], Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        }
+    }
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
-        base.shader = LinearGradient(0f, 0f, w, h, intArrayOf(Color.rgb(32, 33, 84), Color.rgb(74, 42, 120), Color.rgb(18, 70, 110)), null, Shader.TileMode.CLAMP)
+        if (w <= 0f || h <= 0f) return
         c.drawRect(0f, 0f, w, h, base)
-        blob(c, w * (0.25f + 0.08f * cos(phase)), h * (0.30f + 0.10f * sin(phase)), w * 0.55f, Color.argb(150, 255, 110, 90))
-        blob(c, w * (0.80f + 0.06f * sin(phase * 2)), h * (0.75f + 0.08f * cos(phase)), w * 0.50f, Color.argb(140, 60, 160, 255))
-        blob(c, w * (0.60f + 0.10f * cos(phase + 2)), h * (0.15f + 0.06f * sin(phase + 1)), w * 0.40f, Color.argb(110, 170, 90, 255))
+        drawBlob(c, w * (0.25f + 0.08f * cos(phase)), h * (0.30f + 0.10f * sin(phase)), 0)
+        drawBlob(c, w * (0.80f + 0.06f * sin(phase * 2)), h * (0.75f + 0.08f * cos(phase)), 1)
+        drawBlob(c, w * (0.60f + 0.10f * cos(phase + 2)), h * (0.15f + 0.06f * sin(phase + 1)), 2)
     }
 
-    private fun blob(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
-        glow.shader = RadialGradient(x, y, r, color, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        c.drawCircle(x, y, r, glow)
+    private fun drawBlob(c: Canvas, x: Float, y: Float, idx: Int) {
+        val save = c.save()
+        c.translate(x, y)
+        c.drawCircle(0f, 0f, blobRadii[idx], blobPaints[idx])
+        c.restoreToCount(save)
     }
 }
 
 /** Frame that paints a soft, blurred shadow under its first child (a rounded card). */
-class SoftShadowFrame(ctx: Context, private val radius: Float, private val blur: Float, private val dy: Float) : FrameLayout(ctx) {
+class SoftShadowFrame @JvmOverloads constructor(
+    ctx: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+    private val radius: Float = 0f,
+    private val blur: Float = 0f,
+    private val dy: Float = 0f,
+) : FrameLayout(ctx, attrs, defStyleAttr) {
+    private val shadowRect = RectF()
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(110, 0, 0, 30)
-        maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        if (blur > 0f) {
+            maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
     }
     init { setWillNotDraw(false); setLayerType(LAYER_TYPE_SOFTWARE, null); clipChildren = false; clipToPadding = false }
 
     override fun onDraw(c: Canvas) {
         val ch = getChildAt(0) ?: return
-        c.drawRoundRect(RectF(ch.left.toFloat(), ch.top + dy, ch.right.toFloat(), ch.bottom + dy), radius, radius, p)
+        shadowRect.set(ch.left.toFloat(), ch.top + dy, ch.right.toFloat(), ch.bottom + dy)
+        c.drawRoundRect(shadowRect, radius, radius, p)
     }
 }

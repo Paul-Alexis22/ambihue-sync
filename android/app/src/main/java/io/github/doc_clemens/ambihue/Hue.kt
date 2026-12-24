@@ -18,7 +18,6 @@ import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
-import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
@@ -51,11 +50,14 @@ class Hue(
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(body.toByteArray()) }
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = c.responseCode
-            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             return Resp(code, text)
+        } catch (e: Exception) {
+            runCatching { c.disconnect() }
+            throw e
         } finally {
             if (close) runCatching { c.disconnect() }
         }
@@ -69,8 +71,10 @@ class Hue(
     /** One try at pairing; returns (username, clientkey) once the link button was pressed. */
     fun tryPair(): Pair<String, String>? {
         val r = req("POST", "/api", JSONObject().put("devicetype", "ambihue#tv").put("generateclientkey", true).toString())
-        val ok = runCatching { JSONArray(r.body).getJSONObject(0).optJSONObject("success") }.getOrNull() ?: return null
-        return ok.getString("username") to ok.getString("clientkey")
+        val ok = runCatching { JSONArray(r.body).optJSONObject(0)?.optJSONObject("success") }.getOrNull() ?: return null
+        val user = ok.optString("username").takeIf { it.isNotEmpty() } ?: return null
+        val clientKey = ok.optString("clientkey").takeIf { it.isNotEmpty() } ?: return null
+        return user to clientKey
     }
 
     data class Area(val id: String, val name: String, val channels: JSONArray)
@@ -243,15 +247,19 @@ class Hue(
     fun restore(s: Snapshot, delayMs: Long = 300L) {
         if (delayMs > 0) Thread.sleep(delayMs)
         if (s.scenes.isNotEmpty()) {
-            for (id in s.scenes) put("scene/$id", JSONObject().put("recall", JSONObject().put("action", "active")), close = true)
+            for (id in s.scenes) {
+                runCatching { put("scene/$id", JSONObject().put("recall", JSONObject().put("action", "active")), close = true) }
+            }
             return
         }
         for ((id, st) in s.lights) {
-            if (st.optJSONObject("on")?.optBoolean("on", false) != true) {
-                put("light/$id", JSONObject().put("on", JSONObject().put("on", false)), close = true)
-                continue
+            runCatching {
+                if (st.optJSONObject("on")?.optBoolean("on", false) != true) {
+                    put("light/$id", JSONObject().put("on", JSONObject().put("on", false)), close = true)
+                } else {
+                    put("light/$id", st, close = true)
+                }
             }
-            put("light/$id", st, close = true)
         }
     }
 
@@ -297,7 +305,18 @@ class Hue(
             }
             found.get()?.let { return it }
             return runCatching {
-                JSONArray(URL("https://discovery.meethue.com").readText()).getJSONObject(0).getString("internalipaddress")
+                val c = URL("https://discovery.meethue.com").openConnection() as HttpURLConnection
+                try {
+                    c.connectTimeout = 4000
+                    c.readTimeout = 4000
+                    c.requestMethod = "GET"
+                    if (c.responseCode !in 200..299) return@runCatching null
+                    val text = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val ip = JSONArray(text).optJSONObject(0)?.optString("internalipaddress")
+                    ip?.takeIf { Net.isLocalIpLiteral(it) }?.let { Net.normalizeIpLiteral(it) }
+                } finally {
+                    runCatching { c.disconnect() }
+                }
             }.getOrNull()
         }
     }
@@ -306,19 +325,18 @@ class Hue(
 /** Hue Entertainment streaming: DTLS 1.2 PSK (BouncyCastle) + HueStream v2 packets on UDP 2100. */
 class HueStream(private val hue: Hue, private val area: Hue.Area, private val clientKeyHex: String) {
     private val areaId = area.id
+    private val areaIdBytes = areaId.toByteArray(Charsets.US_ASCII)
+    private var sendBuf = ByteArray(0)
     private var snapshot: Hue.Snapshot? = null
     private var dtls: DTLSTransport? = null
     private var socket: DatagramSocket? = null
     private var seq = 0
 
     fun start() {
-        snapshot = runCatching { hue.snapshot(area) }.getOrNull()
-        val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"), close = true)
-        if (r.code !in 200..299) throw IllegalStateException("start streaming: ${r.code} ${r.body}")
-        Thread.sleep(200)
-        val psk = clientKeyHex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val crypto = BcTlsCrypto(SecureRandom())
-        val client = object : PSKTlsClient(crypto, BasicTlsPSKIdentity(hue.appKey!!, psk)) {
+        val appKey = hue.appKey?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue app key missing")
+        val psk = decodeClientKey(clientKeyHex)
+        val crypto = BcTlsCrypto(Net.secureRandom)
+        val client = object : PSKTlsClient(crypto, BasicTlsPSKIdentity(appKey, psk)) {
             override fun getSupportedVersions(): Array<ProtocolVersion> = ProtocolVersion.DTLSv12.only()
             override fun getSupportedCipherSuites(): IntArray = intArrayOf(
                 CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256,
@@ -326,43 +344,43 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
                 CipherSuite.TLS_PSK_WITH_AES_128_CBC_SHA256
             )
         }
-        // the bridge opens its DTLS port a moment after "start" – retry the handshake a few times
-        var last: Exception? = null
-        val targetHost = hue.ip.trim().substringBefore('%').removeSurrounding("[", "]")
-        for (attempt in 0 until 4) {
-            val s = DatagramSocket()
-            s.connect(InetAddress.getByName(targetHost), 2100)
-            s.soTimeout = 5000
-            try {
-                dtls = DTLSClientProtocol().connect(client, UDPTransport(s, 1400))
-                socket = s
-                return
-            } catch (e: Exception) {
-                s.close(); last = e
-                Thread.sleep(500L * (attempt + 1))
+        snapshot = runCatching { hue.snapshot(area) }.getOrNull()
+        val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"), close = true)
+        if (r.code !in 200..299) throw IllegalStateException("start streaming: ${r.code} ${r.body}")
+        try {
+            Thread.sleep(200)
+            // the bridge opens its DTLS port a moment after "start" – retry the handshake a few times
+            var last: Exception? = null
+            val targetHost = Net.normalizeIpLiteral(hue.ip) ?: hue.ip.trim().substringBefore('%').removeSurrounding("[", "]")
+            for (attempt in 0 until 4) {
+                val s = DatagramSocket()
+                try {
+                    s.connect(InetAddress.getByName(targetHost), 2100)
+                    s.soTimeout = 5000
+                    dtls = DTLSClientProtocol().connect(client, UDPTransport(s, 1400))
+                    socket = s
+                    return
+                } catch (e: Exception) {
+                    runCatching { s.close() }
+                    last = e
+                    Thread.sleep(500L * (attempt + 1))
+                }
             }
+            throw last ?: IllegalStateException("DTLS handshake failed")
+        } catch (t: Throwable) {
+            if (t is InterruptedException) Thread.currentThread().interrupt()
+            runCatching { hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true) }
+            snapshot?.let { runCatching { hue.restore(it) } }
+            snapshot = null
+            throw t
         }
-        hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true)
-        throw last ?: IllegalStateException("DTLS handshake failed")
     }
 
     /** channels: id -> r,g,b in 0..1 */
     fun send(channels: Map<Int, FloatArray>) {
-        val id = areaId.toByteArray()
-        val buf = ByteArray(16 + id.size + 7 * channels.size)
-        "HueStream".toByteArray().copyInto(buf, 0)
-        buf[9] = 2; buf[10] = 0; buf[11] = (seq and 0xFF).toByte(); buf[12] = 0; buf[13] = 0; buf[14] = 0; buf[15] = 0
-        id.copyInto(buf, 16)
-        var o = 16 + id.size
-        for ((cid, c) in channels) {
-            buf[o++] = cid.toByte()
-            for (v in c) {
-                val x = (v.coerceIn(0f, 1f) * 65535).toInt()
-                buf[o++] = (x shr 8).toByte(); buf[o++] = (x and 0xFF).toByte()
-            }
-        }
-        seq++
-        dtls?.send(buf, 0, buf.size)
+        val (buf, len) = encodePacket(areaIdBytes, seq++, channels, sendBuf)
+        sendBuf = buf
+        dtls?.send(buf, 0, len)
     }
 
     fun stop() {
@@ -372,5 +390,45 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
         runCatching { hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true) }
         snapshot?.let { runCatching { hue.restore(it) } }
         snapshot = null
+    }
+
+    companion object {
+        private val MAGIC = "HueStream".toByteArray(Charsets.US_ASCII)
+
+        internal fun decodeClientKey(hexRaw: String): ByteArray {
+            val clean = hexRaw.trim()
+            require(clean.length >= 2 && clean.length % 2 == 0) { "invalid Hue client key length" }
+            return ByteArray(clean.length / 2) { i ->
+                val hi = clean[i * 2].digitToIntOrNull(16) ?: throw IllegalArgumentException("invalid Hue client key hex")
+                val lo = clean[i * 2 + 1].digitToIntOrNull(16) ?: throw IllegalArgumentException("invalid Hue client key hex")
+                ((hi shl 4) or lo).toByte()
+            }
+        }
+
+        internal fun encodePacket(
+            areaIdBytes: ByteArray,
+            seq: Int,
+            channels: Map<Int, FloatArray>,
+            reuse: ByteArray? = null,
+        ): Pair<ByteArray, Int> {
+            val len = 16 + areaIdBytes.size + 7 * channels.size
+            val buf = if (reuse != null && reuse.size >= len) reuse else ByteArray(len)
+            MAGIC.copyInto(buf, 0)
+            buf[9] = 2; buf[10] = 0; buf[11] = (seq and 0xFF).toByte()
+            buf[12] = 0; buf[13] = 0; buf[14] = 0; buf[15] = 0
+            areaIdBytes.copyInto(buf, 16)
+            var o = 16 + areaIdBytes.size
+            for ((cid, c) in channels) {
+                buf[o++] = cid.toByte()
+                for (i in 0..2) {
+                    val raw = c.getOrElse(i) { 0f }
+                    val safe = if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
+                    val x = (safe * 65535f).toInt()
+                    buf[o++] = (x shr 8).toByte()
+                    buf[o++] = (x and 0xFF).toByte()
+                }
+            }
+            return buf to len
+        }
     }
 }

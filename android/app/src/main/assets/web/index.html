@@ -110,7 +110,7 @@ details .det-body{padding-bottom:14px}
 .save-row input{flex:1;min-width:0}
 .time-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
 .time-pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.curve-box{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.curve-box{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);contain:layout style paint}
 .curve-svg{width:100%;height:auto;display:block;border-radius:12px;background:var(--field)}
 .curve-legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:12px;color:var(--muted)}
 .curve-legend span{display:inline-flex;align-items:center;gap:5px}
@@ -119,9 +119,10 @@ details .det-body{padding-bottom:14px}
 .diag-cell{background:var(--field);border-radius:12px;padding:9px 11px;min-width:0}
 .diag-cell small{display:block;font-size:12px;color:var(--muted)}
 .diag-cell b{display:block;font-size:15px;font-variant-numeric:tabular-nums;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.diag-errs{max-height:160px;overflow-y:auto;background:var(--field);border-radius:12px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45}
+.diag-errs{max-height:160px;overflow-y:auto;background:var(--field);border-radius:12px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;contain:layout style paint}
 .diag-err-row{padding:3px 0;border-top:1px solid var(--line);word-break:break-word}
 .diag-err-row:first-child{border-top:0}
+@media (prefers-reduced-motion:reduce){.screen,.pulse circle.ring{animation:none!important}.spinner{animation-duration:2.4s}}
 footer{margin-top:28px;text-align:center;font-size:13px;color:var(--muted)}
 </style>
 </head>
@@ -142,24 +143,51 @@ let timers = [];
 let diagTimer = null;
 let lastDiag = null;
 let lightNames = [];      // verbatim light names indexed by integer (preserves trailing spaces)
+let curveRaf = null;
+let updBusy = false;
+let diagBusy = false;
+let activeSliderWrites = 0;
+let visHandler = null;
 
 const STEPS = ["welcome", "bridge", "area", "tv", "lights", "test"];
 
-async function api(path, body) {
+async function api(path, body, timeoutMs = 12000) {
+  const signal = (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function")
+    ? AbortSignal.timeout(timeoutMs)
+    : undefined;
   const r = await fetch("/api/" + path, {
     method: body === undefined ? "GET" : "POST",
     headers: { "X-Token": token || "", "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal
   });
   if (r.status === 403) { noToken(); throw new Error("token"); }
+  if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }
 const refresh = async () => (S = await api("state"));
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function scheduleCurveUpdate() {
+  if (curveRaf !== null) return;
+  const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn => setTimeout(fn, 16));
+  curveRaf = raf(() => { curveRaf = null; updateCurve(); });
+}
 function clearTimers() {
   timers.forEach(clearInterval);
   timers = [];
   if (diagTimer) { clearInterval(diagTimer); diagTimer = null; }
+  if (curveRaf !== null) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(curveRaf);
+    else clearTimeout(curveRaf);
+    curveRaf = null;
+  }
+  if (visHandler) {
+    document.removeEventListener("visibilitychange", visHandler);
+    visHandler = null;
+  }
+  updBusy = false;
+  diagBusy = false;
+  activeSliderWrites = 0;
 }
 function render(html) { clearTimers(); $app.innerHTML = `<div class="screen">${html}</div>`; window.scrollTo(0, 0); }
 function on(id, ev, fn) { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); }
@@ -697,7 +725,7 @@ const screens = {
         <label class="switch"><input id="minBrightnessWarm" type="checkbox" ${S.minBrightnessWarm !== false ? "checked" : ""}><span></span></label>
       </div>
       <div class="curve-box">
-        <svg id="curve-svg" class="curve-svg" viewBox="0 0 320 132" role="img" aria-label="${T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor")}"></svg>
+        <svg id="curve-svg" class="curve-svg" width="320" height="132" viewBox="0 0 320 132" role="img" aria-label="${T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor")}"></svg>
         <div class="curve-legend">
           <span><i style="background:var(--accent)"></i>${T("Couleurs saturées", "Saturated colours")}</span>
           <span><i style="background:#98989d"></i>${T("Blancs / gris", "Whites / greys")}</span>
@@ -823,7 +851,7 @@ const screens = {
       const name = (inp?.value || "").trim();
       if (!name) return setFeedback("preset-fb", T("Entrez un nom de profil.", "Enter a preset name."), "err");
       const r = await api("preset/save", { name }).catch(e => ({ ok: false, error: e.message }));
-      if (!r.ok) return setFeedback("preset-fb", esc(r.error || T("Enregistrement impossible.", "Could not save preset.")), "err");
+      if (!r.ok) return setFeedback("preset-fb", r.error || T("Enregistrement impossible.", "Could not save preset."), "err");
       if (inp) inp.value = "";
       await refresh().catch(() => {});
       syncTuningControlsFromState();
@@ -832,12 +860,12 @@ const screens = {
 
     on("minBrightnessWarm", "change", async e => {
       S.minBrightnessWarm = e.target.checked;
-      updateCurve();
+      scheduleCurveUpdate();
       await api("settings", { minBrightnessWarm: e.target.checked }).catch(() => {});
     });
     on("preserveHue", "change", async e => {
       S.preserveHue = e.target.checked;
-      updateCurve();
+      scheduleCurveUpdate();
       await api("settings", { preserveHue: e.target.checked }).catch(() => {});
     });
     on("nightEnabled", "change", async e => {
@@ -845,7 +873,7 @@ const screens = {
       await api("settings", { nightEnabled: e.target.checked }).catch(() => {});
       await refresh().catch(() => {});
       updateNightBadge();
-      updateCurve();
+      scheduleCurveUpdate();
     });
     on("nightStart", "change", async e => {
       if (!e.target.value) return;
@@ -853,7 +881,7 @@ const screens = {
       await api("settings", { nightStart: e.target.value }).catch(() => {});
       await refresh().catch(() => {});
       updateNightBadge();
-      updateCurve();
+      scheduleCurveUpdate();
     });
     on("nightEnd", "change", async e => {
       if (!e.target.value) return;
@@ -861,7 +889,7 @@ const screens = {
       await api("settings", { nightEnd: e.target.value }).catch(() => {});
       await refresh().catch(() => {});
       updateNightBadge();
-      updateCurve();
+      scheduleCurveUpdate();
     });
     updateNightBadge();
     updateCurve();
@@ -881,26 +909,32 @@ const screens = {
     if (lightsDet) lightsDet.addEventListener("toggle", () => { if (lightsDet.open) ensureLightsLoaded(); });
 
     const diagDet = document.getElementById("diag-det");
-    const fetchDiagnostics = async () => {
-      const r = await api("diagnostics").catch(e => ({ ok: false, error: e.message }));
-      if (!r.ok) return setFeedback("diag-fb", T("Impossible de charger le diagnostic.", "Could not load diagnostics."), "err");
-      renderDiagnosticsPanel(r);
+    const fetchDiagnostics = async (force = false) => {
+      if ((!force && document.hidden) || diagBusy) return;
+      diagBusy = true;
+      try {
+        const r = await api("diagnostics").catch(e => ({ ok: false, error: e.message }));
+        if (!r.ok) return setFeedback("diag-fb", T("Impossible de charger le diagnostic.", "Could not load diagnostics."), "err");
+        renderDiagnosticsPanel(r);
+      } finally {
+        diagBusy = false;
+      }
     };
     if (diagDet) diagDet.addEventListener("toggle", () => {
       if (diagDet.open) {
-        fetchDiagnostics();
-        if (!diagTimer) diagTimer = setInterval(fetchDiagnostics, 2000);
+        fetchDiagnostics(true);
+        if (!diagTimer) diagTimer = setInterval(() => fetchDiagnostics(false), 2000);
       } else if (diagTimer) {
         clearInterval(diagTimer);
         diagTimer = null;
       }
     });
     on("btnDiagRefresh", "click", async () => {
-      await fetchDiagnostics();
+      await fetchDiagnostics(true);
       setFeedback("diag-fb", T("Mesures actualisées.", "Diagnostics refreshed."), "ok");
     });
     on("btnDiagCopy", "click", async () => {
-      if (!lastDiag) await fetchDiagnostics();
+      if (!lastDiag) await fetchDiagnostics(true);
       if (!lastDiag) return;
       const ok = await copyText(JSON.stringify(lastDiag, null, 2));
       setFeedback("diag-fb", ok ? T("Rapport copié.", "Report copied.") : T("Copie impossible.", "Copy failed."), ok ? "ok" : "err");
@@ -908,7 +942,7 @@ const screens = {
     on("btnDiagReset", "click", async () => {
       const r = await api("diagnostics/reset", {}).catch(e => ({ ok: false, error: e.message }));
       if (!r.ok) return setFeedback("diag-fb", T("Réinitialisation impossible.", "Reset failed."), "err");
-      await fetchDiagnostics();
+      await fetchDiagnostics(true);
       setFeedback("diag-fb", T("Compteurs réinitialisés.", "Counters reset."), "ok");
     });
 
@@ -950,23 +984,43 @@ const screens = {
     bindSliders();
     on("area", "click", () => go("area"));
     on("lights", "click", () => lightsForm(false));
-    on("rehue", "click", async () => { await api("reset", { what: "hue" }); await refresh(); go("bridge"); });
-    on("retv", "click", async () => { await api("reset", { what: "tv" }); await refresh(); go("tv"); });
+    on("rehue", "click", async () => {
+      try { await api("reset", { what: "hue" }); await refresh(); go("bridge"); }
+      catch (e) { setFeedback("conn-fb", T("Échec de réinitialisation : ", "Reset failed: ") + (e.message || ""), "err"); }
+    });
+    on("retv", "click", async () => {
+      try { await api("reset", { what: "tv" }); await refresh(); go("tv"); }
+      catch (e) { setFeedback("conn-fb", T("Échec de réinitialisation : ", "Reset failed: ") + (e.message || ""), "err"); }
+    });
     on("reset", "click", async () => {
       if (!confirm(T("Supprimer tous les appairages et recommencer la configuration ?", "Remove all pairings and set up again?"))) return;
-      await api("reset", { what: "all" }); await refresh(); go("welcome");
+      try { await api("reset", { what: "all" }); await refresh(); go("welcome"); }
+      catch (e) { setFeedback("conn-fb", T("Échec de réinitialisation : ", "Reset failed: ") + (e.message || ""), "err"); }
     });
-    const upd = async () => {
-      await refresh().catch(() => {});
-      const st = document.getElementById("st"), sub = document.getElementById("sub");
-      if (!st) return;
-      const [cls, txt, s2] = statusText();
-      st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
-      updateNightBadge();
-      updatePauseButton();
-      updateCurve();
+    const upd = async (force = false) => {
+      if ((!force && document.hidden) || updBusy || activeSliderWrites > 0) return;
+      updBusy = true;
+      try {
+        await refresh().catch(() => {});
+        const st = document.getElementById("st"), sub = document.getElementById("sub");
+        if (!st) return;
+        const [cls, txt, s2] = statusText();
+        st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
+        updateNightBadge();
+        updatePauseButton();
+        scheduleCurveUpdate();
+      } finally {
+        updBusy = false;
+      }
     };
-    upd(); timers.push(setInterval(upd, 2000));
+    visHandler = () => {
+      if (!document.hidden) {
+        upd(true);
+        if (diagDet && diagDet.open) fetchDiagnostics(true);
+      }
+    };
+    document.addEventListener("visibilitychange", visHandler);
+    upd(true); timers.push(setInterval(() => upd(false), 2000));
   }
 };
 
@@ -1011,15 +1065,21 @@ function bindSliders() {
       const apiVal = c.scale === 1 ? uiVal : uiVal / c.scale;
       S[r.id] = apiVal;
       document.getElementById(r.id + "-v").textContent = c.fmt(uiVal);
-      updateCurve();
-      clearTimeout(timersById[r.id]);
+      scheduleCurveUpdate();
+      if (!timersById[r.id]) activeSliderWrites++;
+      else clearTimeout(timersById[r.id]);
       timersById[r.id] = setTimeout(async () => {
-        await api("settings", { [r.id]: apiVal }).catch(() => {});
-        await refresh().catch(() => {});
-        const chips = document.getElementById("preset-chips");
-        if (chips) { chips.innerHTML = presetChipsHtml(); bindPresetChips(); }
-        updateNightBadge();
-        updateCurve();
+        delete timersById[r.id];
+        try {
+          await api("settings", { [r.id]: apiVal }).catch(() => {});
+          await refresh().catch(() => {});
+          const chips = document.getElementById("preset-chips");
+          if (chips) { chips.innerHTML = presetChipsHtml(); bindPresetChips(); }
+          updateNightBadge();
+          scheduleCurveUpdate();
+        } finally {
+          activeSliderWrites = Math.max(0, activeSliderWrites - 1);
+        }
       }, 250);
     };
   });

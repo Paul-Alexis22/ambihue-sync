@@ -72,7 +72,7 @@ class SyncDiagnostics(private val nowMs: () -> Long = System::currentTimeMillis)
     }
 
     private fun sanitizeMessage(error: String?): String {
-        val clean = error?.replace(Regex("[\\r\\n\\t]+"), " ")?.trim() ?: ""
+        val clean = error?.replace(WHITESPACE_REGEX, " ")?.trim() ?: ""
         return (if (clean.isEmpty()) "unknown error" else clean).take(MAX_MSG_LEN)
     }
 
@@ -283,6 +283,7 @@ class SyncDiagnostics(private val nowMs: () -> Long = System::currentTimeMillis)
         const val MAX_ERRORS = 20
         const val MAX_MSG_LEN = 200
         const val WINDOW_MS = 2000L
+        private val WHITESPACE_REGEX = Regex("[\\r\\n\\t]+")
 
         /** Compares two Ambilight zone maps within [eps], tolerating NaN/Infinity/short arrays safely. */
         fun framesEqual(a: Map<Zone, FloatArray>, b: Map<Zone, FloatArray>, eps: Float = 1e-3f): Boolean {

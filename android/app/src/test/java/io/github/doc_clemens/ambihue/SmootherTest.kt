@@ -333,4 +333,20 @@ class SmootherTest {
         val white = sOn.step(mapOf(0 to floatArrayOf(1f, 1f, 1f)), tauMs = 0, brightness = 1.35f, saturation = 1.35f, gamma = 1.6f, whiteBrightness = 0.30f, preserveHue = true).getValue(0)
         for (v in white) assertEquals(0.30f, v, eps)
     }
+
+    @Test
+    fun consecutiveStepsDoNotMutatePreviouslyReturnedArrays() {
+        var nowNs = 0L
+        val s = Smoother { nowNs }
+        val out1 = s.step(mapOf(0 to floatArrayOf(1f, 0f, 0f)), tauMs = 200, brightness = 1f, saturation = 1f)
+        val snap1 = out1.getValue(0).copyOf()
+
+        nowNs = 200_000_000L
+        val out2 = s.step(mapOf(0 to floatArrayOf(0f, 0f, 1f)), tauMs = 200, brightness = 1f, saturation = 1f)
+        val after1 = out1.getValue(0)
+        assertEquals(snap1[0], after1[0], eps)
+        assertEquals(snap1[1], after1[1], eps)
+        assertEquals(snap1[2], after1[2], eps)
+        assertTrue("second step should move blue > 0", out2.getValue(0)[2] > 0.5f)
+    }
 }

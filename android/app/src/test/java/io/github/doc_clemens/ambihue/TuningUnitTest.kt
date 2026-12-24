@@ -408,4 +408,54 @@ class TuningUnitTest {
         assertTrue(res.appliedKeys.contains("preserveHue"))
         assertTrue(dst2.preserveHue)
     }
+
+    @Test
+    fun concurrentWebTokenInitializationReturnsSingleSharedToken() {
+        val sp = InMemorySharedPreferences()
+        val prefs = Prefs(sp)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val done = java.util.concurrent.CountDownLatch(8)
+        val results = java.util.Collections.synchronizedSet(HashSet<String>())
+        repeat(8) {
+            Thread {
+                gate.await()
+                results.add(prefs.webToken)
+                done.countDown()
+            }.start()
+        }
+        gate.countDown()
+        assertTrue(done.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(1, results.size)
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(results.single()))
+    }
+
+    @Test
+    fun presetsApplyCommitsAllTuningKeysAtomically() {
+        val raw = InMemorySharedPreferences()
+        val editCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val counting = object : android.content.SharedPreferences by raw {
+            override fun edit(): android.content.SharedPreferences.Editor {
+                val inner = raw.edit()
+                return object : android.content.SharedPreferences.Editor by inner {
+                    override fun putString(key: String?, value: String?) = apply { inner.putString(key, value) }
+                    override fun putInt(key: String?, value: Int) = apply { inner.putInt(key, value) }
+                    override fun putLong(key: String?, value: Long) = apply { inner.putLong(key, value) }
+                    override fun putFloat(key: String?, value: Float) = apply { inner.putFloat(key, value) }
+                    override fun putBoolean(key: String?, value: Boolean) = apply { inner.putBoolean(key, value) }
+                    override fun remove(key: String?) = apply { inner.remove(key) }
+                    override fun clear() = apply { inner.clear() }
+                    override fun apply() {
+                        editCount.incrementAndGet()
+                        inner.apply()
+                    }
+                }
+            }
+        }
+        val prefs = Prefs(counting)
+        Presets.apply(Presets.find("cinema", null)!!, prefs)
+        assertEquals("Presets.apply should issue a single Editor.apply()", 1, editCount.get())
+        assertEquals(1.35f, prefs.brightness, eps)
+        assertEquals(0.30f, prefs.whiteBrightness, eps)
+        assertEquals("cinema", prefs.activePreset)
+    }
 }
