@@ -106,7 +106,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 streamSession(tv)
             } catch (e: Exception) {
                 Log.w(TAG, "sync error", e)
-                status.set(Status.ERROR); lastError.set(e.message ?: e.javaClass.simpleName)
+                val msg = e.message ?: e.javaClass.simpleName
+                status.set(Status.ERROR); lastError.set(msg)
+                diagnostics.recordReconnect(msg)
                 sleep(5000)
             }
         }
@@ -206,6 +208,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val pointSmoother = Smoother()
         out.start()
         status.set(Status.SYNCING)
+        diagnostics.recordSessionStart()
         val latest = AtomicReference<Map<Zone, FloatArray>>(emptyMap())
         val active = AtomicBoolean(true)
 
@@ -213,22 +216,29 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val reader = Thread {
             var lastCheck = 0L
             var useMeasuredUntil = 0L
+            var prevCols: Map<Zone, FloatArray> = emptyMap()
             while (active.get()) {
                 val t0 = System.currentTimeMillis()
                 try {
                     // "processed" (colours after Ambilight styling) is all-zero on some models even when the
                     // LEDs are lit; then use "measured" (picture edge colours), re-checking processed every 3 s.
+                    var src = "processed"
                     var cols = if (t0 < useMeasuredUntil) emptyMap() else tv.readLayer("processed")
                     if (cols.values.all { it[0] + it[1] + it[2] < 0.01f }) {
                         if (t0 >= useMeasuredUntil) useMeasuredUntil = t0 + 3000
+                        src = "measured"
                         cols = tv.readLayer("measured")
                     }
+                    val changed = !SyncDiagnostics.framesEqual(prevCols, cols)
+                    prevCols = cols
+                    diagnostics.recordRead(src, System.currentTimeMillis() - t0, changed)
                     latest.set(cols)
                     if (prefs.mode == "ambilight" && t0 - lastCheck > 1500) {
                         lastCheck = t0
                         if (!ambilightOn(tv)) active.set(false)
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    diagnostics.recordReadError(e.message ?: e.javaClass.simpleName)
                     try { Thread.sleep(500) } catch (_: InterruptedException) {}
                 }
                 val wait = (1000L / prefs.fps.coerceIn(5, 25)) - (System.currentTimeMillis() - t0)
@@ -252,6 +262,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 val effWhite = prefs.whiteBrightness * nWhite
                 val minBri = prefs.minBrightness
                 val minWarm = prefs.minBrightnessWarm
+                val preserveHue = prefs.preserveHue
                 val lightsCfg = prefs.lights
                 val smoothed = smoother.step(
                     mapper.map(cols),
@@ -263,8 +274,10 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     effWhite,
                     minBri,
                     minWarm,
+                    preserveHue,
                 )
                 out.sendStream(LightControl.applyToChannels(smoothed, names, lightsCfg))
+                diagnostics.recordSend()
                 if (out.gradients.isNotEmpty()) {
                     val pc = pointSmoother.step(
                         pm.first.map(cols),
@@ -276,6 +289,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                         effWhite,
                         minBri,
                         minWarm,
+                        preserveHue,
                     )
                     val byLight = HashMap<String, Array<FloatArray>>()
                     for ((id, c) in pc) { val (n, i) = pm.second[id] ?: continue; byLight.getOrPut(n) { Array(5) { FloatArray(3) } }[i] = c }
@@ -296,6 +310,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             reader.interrupt()
             runCatching { reader.join(500) }
             out.stop()
+            diagnostics.recordSessionStop()
             status.set(Status.IDLE)
         }
     }
@@ -316,6 +331,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         /** Gradient REST updates: ~3/s per strip, low enough to leave the Zigbee network room for the stream. */
         const val REST_INTERVAL_MS = 330L
         val knownLights = AtomicReference<List<String>>(emptyList())
+        val diagnostics = SyncDiagnostics()
 
         @Volatile private var workerRef: Thread? = null
         /** Wake the main loop now instead of after its current pause. */

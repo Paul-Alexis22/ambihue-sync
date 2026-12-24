@@ -26,6 +26,7 @@ class WebConfig(
     private val versionProvider: () -> String = { runCatching { ctx!!.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?" },
     private val nowMinutesProvider: () -> Int = { NightSchedule.currentMinutesOfDay() },
     private val lightsResolver: (() -> List<String>)? = null,
+    private val diagnostics: SyncDiagnostics = SyncService.diagnostics,
 ) {
     private var server: ServerSocket? = null
     private val started = CountDownLatch(1)
@@ -91,8 +92,21 @@ class WebConfig(
         }
 
         if (!path.startsWith("/api/")) {
-            val html = htmlProvider()
-            return reply(c, 200, html, "text/html; charset=utf-8")
+            return when (path) {
+                "/manifest.webmanifest" -> reply(
+                    c,
+                    200,
+                    MANIFEST_JSON.toByteArray(Charsets.UTF_8),
+                    "application/manifest+json; charset=utf-8"
+                )
+                "/icon.svg" -> reply(
+                    c,
+                    200,
+                    ICON_SVG.toByteArray(Charsets.UTF_8),
+                    "image/svg+xml; charset=utf-8"
+                )
+                else -> reply(c, 200, htmlProvider(), "text/html; charset=utf-8")
+            }
         }
         val token = headers["x-token"] ?: query["t"] ?: ""
         val validToken = java.security.MessageDigest.isEqual(
@@ -227,6 +241,7 @@ class WebConfig(
             (intv("targetFps") ?: intv("fps"))?.let { prefs.fps = it.coerceIn(5, 25) }
             dbl("minBrightness")?.let { prefs.minBrightness = it.toFloat().coerceIn(0f, 0.25f) }
             boolv("minBrightnessWarm")?.let { prefs.minBrightnessWarm = it }
+            boolv("preserveHue")?.let { prefs.preserveHue = it }
             boolv("nightEnabled")?.let { prefs.nightEnabled = it }
             intv("nightStartMin")?.let { prefs.nightStartMin = it.coerceIn(0, 1439) }
             if (j.has("nightStart") && !j.isNull("nightStart")) {
@@ -298,6 +313,28 @@ class WebConfig(
             JSONObject().put("ok", true).put("applied", JSONArray(res.appliedKeys))
         }
 
+        "/api/diagnostics" -> {
+            JSONObject()
+                .put("ok", true)
+                .put("status", SyncService.status.get().name)
+                .put("mode", prefs.mode)
+                .put("targetFps", prefs.fps)
+                .put("nightActive", NightSchedule.isActive(nowMinutesProvider(), prefs.nightConfig))
+                .put("minBrightness", prefs.minBrightness.toDouble())
+                .put("preserveHue", prefs.preserveHue)
+                .put("diagnostics", diagnostics.toJson())
+        }
+
+        "/api/diagnostics/reset" -> {
+            diagnostics.reset()
+            JSONObject().put("ok", true).put("diagnostics", diagnostics.toJson())
+        }
+
+        "/api/token/rotate" -> {
+            val next = prefs.rotateWebToken()
+            JSONObject().put("ok", true).put("token", next)
+        }
+
         "/api/reset" -> {
             when (r.json().optString("what")) {
                 "hue" -> { prefs.bridgeIp = null; prefs.appKey = null; prefs.clientKey = null; prefs.areaId = null; prefs.areaName = null }
@@ -345,6 +382,7 @@ class WebConfig(
             .put("targetFps", prefs.fps)
             .put("minBrightness", prefs.minBrightness.toDouble())
             .put("minBrightnessWarm", prefs.minBrightnessWarm)
+            .put("preserveHue", prefs.preserveHue)
             .put("nightEnabled", prefs.nightEnabled)
             .put("nightStartMin", prefs.nightStartMin)
             .put("nightEndMin", prefs.nightEndMin)
@@ -373,6 +411,41 @@ class WebConfig(
 
     companion object {
         const val PORT = 8099
+
+        val MANIFEST_JSON: String = """
+            {
+              "name": "AmbiHue Sync",
+              "short_name": "AmbiHue",
+              "start_url": "/",
+              "display": "standalone",
+              "background_color": "#000000",
+              "theme_color": "#0a84ff",
+              "icons": [
+                {
+                  "src": "/icon.svg",
+                  "sizes": "any",
+                  "type": "image/svg+xml",
+                  "purpose": "any maskable"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val ICON_SVG: String = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+              <defs>
+                <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#0a84ff" stop-opacity="0.95"/>
+                  <stop offset="55%" stop-color="#7d7aff" stop-opacity="0.55"/>
+                  <stop offset="100%" stop-color="#ff6e5a" stop-opacity="0"/>
+                </radialGradient>
+              </defs>
+              <rect width="128" height="128" rx="28" fill="#111322"/>
+              <circle cx="64" cy="64" r="54" fill="url(#halo)"/>
+              <rect x="26" y="40" width="76" height="46" rx="8" fill="#1c1c2e" stroke="#f5f5f7" stroke-width="4"/>
+              <rect x="52" y="88" width="24" height="5" rx="2.5" fill="#f5f5f7"/>
+            </svg>
+        """.trimIndent()
 
         fun localIp(): String? = runCatching {
             NetworkInterface.getNetworkInterfaces().toList()

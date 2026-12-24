@@ -202,6 +202,7 @@ class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
         whiteBrightness: Float = brightness,
         minBrightness: Float = 0f,
         minBrightnessWarm: Boolean = true,
+        preserveHue: Boolean = false,
     ): Map<Int, FloatArray> {
         val now = nanoClock()
         val dt = ((now - last) / 1e9f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
@@ -237,7 +238,8 @@ class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
             val hi = max(r, max(g, b))
             val lo = min(r, min(g, b))
             val w = if (hi > 0f) lo / hi else 0f
-            val gain = safeBri * (1f - w) + safeWhiteBri * w
+            val rawGain = safeBri * (1f - w) + safeWhiteBri * w
+            val gain = if (preserveHue && rawGain > 1f && hi > 0f) min(rawGain, 1f / hi) else rawGain
             var outR = (r * gain).coerceIn(0f, 1f)
             var outG = (g * gain).coerceIn(0f, 1f)
             var outB = (b * gain).coerceIn(0f, 1f)

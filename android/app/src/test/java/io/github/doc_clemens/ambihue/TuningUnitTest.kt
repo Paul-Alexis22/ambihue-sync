@@ -31,8 +31,10 @@ class TuningUnitTest {
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("gamma"))
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("fps"))
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("min_brightness"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("preserve_hue"))
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("night_enabled"))
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("active_preset"))
+        assertEquals(PrefImpact.NONE, PrefClassifier.classify("web_token"))
         assertEquals(PrefImpact.NONE, PrefClassifier.classify("unknown_key"))
     }
 
@@ -377,5 +379,33 @@ class TuningUnitTest {
         val m3 = Mapper(topo3, channels, emptyMap(), JSONObject(), tvWidthCm = 122)
         val out3 = m3.map(mapOf(("left" to 0) to floatArrayOf(0.5f, 0.2f, 0.1f)))
         assertTrue(out3.getValue(1)[0].isFinite())
+    }
+
+    @Test
+    fun prefsPreserveHueAndRotateWebTokenAndCodecRoundTrip() {
+        val prefs = Prefs(InMemorySharedPreferences())
+        assertFalse(prefs.preserveHue)
+
+        val t1 = prefs.webToken
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(t1))
+        val t2 = prefs.rotateWebToken()
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(t2))
+        assertFalse("rotated token must differ", t1 == t2)
+        assertEquals(t2, prefs.webToken)
+
+        // ConfigCodec exports and imports preserveHue (camelCase & snake_case) without leaking webToken
+        prefs.preserveHue = true
+        val exported = ConfigCodec.exportJson(prefs).toString()
+        assertTrue(exported.contains("\"preserveHue\":true"))
+        assertFalse("must never leak rotated token", exported.contains(t2))
+
+        val dst1 = Prefs(InMemorySharedPreferences())
+        ConfigCodec.importJson(exported, dst1)
+        assertTrue(dst1.preserveHue)
+
+        val dst2 = Prefs(InMemorySharedPreferences())
+        val res = ConfigCodec.importJson("""{"preserve_hue": true}""", dst2)
+        assertTrue(res.appliedKeys.contains("preserveHue"))
+        assertTrue(dst2.preserveHue)
     }
 }

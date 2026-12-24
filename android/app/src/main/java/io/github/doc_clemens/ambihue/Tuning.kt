@@ -48,6 +48,7 @@ object PrefClassifier {
         "fps",
         "min_brightness",
         "min_brightness_warm",
+        "preserve_hue",
         "night_enabled",
         "night_start_min",
         "night_end_min",
@@ -576,6 +577,7 @@ object ConfigCodec {
             .put("targetFps", prefs.fps)
             .put("minBrightness", prefs.minBrightness.toDouble())
             .put("minBrightnessWarm", prefs.minBrightnessWarm)
+            .put("preserveHue", prefs.preserveHue)
             .put("flipRight", prefs.flipRight)
             .put("flipBottom", prefs.flipBottom)
             .put("tvWidthCm", if (prefs.tvWidthAuto) 0 else prefs.tvWidthCm)
@@ -661,6 +663,9 @@ object ConfigCodec {
         }
         (boolVal(j, "minBrightnessWarm") ?: boolVal(j, "min_brightness_warm"))?.let { b ->
             add("minBrightnessWarm") { prefs.minBrightnessWarm = b }
+        }
+        (boolVal(j, "preserveHue") ?: boolVal(j, "preserve_hue"))?.let { b ->
+            add("preserveHue") { prefs.preserveHue = b }
         }
         finiteDouble(j, "tvWidthCm")?.let { d ->
             val v = d.roundToInt()

@@ -119,11 +119,21 @@ class Prefs(private val p: SharedPreferences) {
         get() = runCatching { JSONObject(p.getString("lights", "{}") ?: "{}") }.getOrDefault(JSONObject())
         set(v) = p.edit().putString("lights", v.toString()).apply()
 
+    /** Preserve RGB hue ratios when brightness gain exceeds 100% (disabled by default for zero side effect). */
+    var preserveHue: Boolean
+        get() = p.getBoolean("preserve_hue", false)
+        set(v) = p.edit().putBoolean("preserve_hue", v).apply()
+
     /** Secret in the QR code (128-bit CSPRNG); the phone page needs it for every API call. */
     val webToken: String
-        get() = p.getString("web_token", null) ?: ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
-            .joinToString("") { "%02x".format(it) }
-            .also { p.edit().putString("web_token", it).apply() }
+        get() = p.getString("web_token", null) ?: rotateWebToken()
+
+    fun rotateWebToken(): String {
+        val bytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val next = bytes.joinToString("") { "%02x".format(java.util.Locale.US, it) }
+        p.edit().putString("web_token", next).apply()
+        return next
+    }
 
     fun resetPairing() = p.edit().remove("tv_user").remove("tv_pass").remove("bridge_ip").remove("app_key")
         .remove("client_key").remove("area_id").remove("area_name").apply()

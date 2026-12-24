@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0071e3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>AmbiHue Sync</title>
 <style>
 :root{
@@ -40,6 +45,7 @@ p{margin:0 0 14px;color:var(--muted)}
 .row:first-child{border-top:0}
 .row .grow{flex:1;min-width:0}
 .row small{display:block;color:var(--muted);font-size:14px}
+.status-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 input[type=number],input[type=text],input[type=tel],input[type=time],select,textarea{font:inherit;font-size:16px;padding:11px 12px;border-radius:11px;border:0;background:var(--field);color:var(--text);width:100%}
 input[type=time]{width:auto;min-width:112px}
 textarea.json-box{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.45;min-height:140px;resize:vertical}
@@ -74,8 +80,8 @@ input[type=range]{width:100%;accent-color:var(--accent);margin-top:6px}
 .steps li:before{content:counter(s);position:absolute;left:0;top:12px;width:30px;height:30px;border-radius:50%;background:var(--accent);color:#fff;font-weight:600;font-size:15px;display:flex;align-items:center;justify-content:center}
 .steps b{font-weight:600}
 .note{font-size:15px;background:color-mix(in srgb,var(--warn) 14%,transparent);border-radius:12px;padding:12px 14px;margin:12px 0;color:var(--text)}
-.status{display:flex;align-items:center;gap:10px;font-weight:600}
-.status i{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+.status{display:flex;align-items:center;gap:10px;font-weight:600;min-width:0}
+.status i{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
 .status.ok i{background:var(--ok);box-shadow:0 0 0 6px color-mix(in srgb,var(--ok) 25%,transparent)}
 .status.wait i{background:var(--warn)}
 .status.err i{background:var(--err)}
@@ -104,6 +110,18 @@ details .det-body{padding-bottom:14px}
 .save-row input{flex:1;min-width:0}
 .time-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
 .time-pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.curve-box{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.curve-svg{width:100%;height:auto;display:block;border-radius:12px;background:var(--field)}
+.curve-legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:12px;color:var(--muted)}
+.curve-legend span{display:inline-flex;align-items:center;gap:5px}
+.curve-legend i{display:inline-block;width:12px;height:3px;border-radius:2px}
+.diag-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.diag-cell{background:var(--field);border-radius:12px;padding:9px 11px;min-width:0}
+.diag-cell small{display:block;font-size:12px;color:var(--muted)}
+.diag-cell b{display:block;font-size:15px;font-variant-numeric:tabular-nums;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.diag-errs{max-height:160px;overflow-y:auto;background:var(--field);border-radius:12px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45}
+.diag-err-row{padding:3px 0;border-top:1px solid var(--line);word-break:break-word}
+.diag-err-row:first-child{border-top:0}
 footer{margin-top:28px;text-align:center;font-size:13px;color:var(--muted)}
 </style>
 </head>
@@ -117,10 +135,12 @@ const T = (f, e) => fr ? f : e;
 const $app = document.getElementById("app");
 const q = new URLSearchParams(location.search);
 if (q.get("t")) { localStorage.setItem("ambihue-token", q.get("t")); history.replaceState(null, "", "/"); }
-const token = localStorage.getItem("ambihue-token");
+let token = localStorage.getItem("ambihue-token");
 let S = {};               // state from the TV
 let step = null;          // current wizard step or "settings"
 let timers = [];
+let diagTimer = null;
+let lastDiag = null;
 let lightNames = [];      // verbatim light names indexed by integer (preserves trailing spaces)
 
 const STEPS = ["welcome", "bridge", "area", "tv", "lights", "test"];
@@ -136,7 +156,11 @@ async function api(path, body) {
 }
 const refresh = async () => (S = await api("state"));
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-function clearTimers() { timers.forEach(clearInterval); timers = []; }
+function clearTimers() {
+  timers.forEach(clearInterval);
+  timers = [];
+  if (diagTimer) { clearInterval(diagTimer); diagTimer = null; }
+}
 function render(html) { clearTimers(); $app.innerHTML = `<div class="screen">${html}</div>`; window.scrollTo(0, 0); }
 function on(id, ev, fn) { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); }
 function setFeedback(id, msg, kind = "") {
@@ -144,6 +168,17 @@ function setFeedback(id, msg, kind = "") {
   if (!el) return;
   el.className = "fb" + (kind ? " " + kind : "");
   el.textContent = msg;
+}
+function rememberActiveMode(m) {
+  if (m === "ambilight" || m === "always") {
+    try { localStorage.setItem("ambihue-last-mode", m); } catch {}
+  }
+}
+function getLastActiveMode() {
+  try {
+    const m = localStorage.getItem("ambihue-last-mode");
+    return (m === "ambilight" || m === "always") ? m : "ambilight";
+  } catch { return "ambilight"; }
 }
 function legacyCopy(text) {
   const previousFocus = document.activeElement;
@@ -219,6 +254,103 @@ function presetChipsHtml() {
   }).join("");
 }
 
+function updateCurve() {
+  const svg = document.getElementById("curve-svg");
+  if (!svg) return;
+  const gamma = Number(S.gamma ?? 1);
+  const nBri = S.nightActive ? Number(S.nightBrightnessScale ?? 0.6) : 1;
+  const nWhite = S.nightActive ? Number(S.nightWhiteScale ?? 0.5) : 1;
+  const bri = Number(S.brightness ?? 1) * nBri;
+  const whiteBri = Number(S.whiteBrightness ?? S.brightness ?? 1) * nWhite;
+  const floor = Math.max(0, Math.min(0.25, Number(S.minBrightness ?? 0)));
+  const warm = S.minBrightnessWarm !== false;
+  const keepHue = !!S.preserveHue;
+
+  const padL = 28, padR = 12, padT = 12, padB = 22;
+  const w = 320 - padL - padR;
+  const h = 132 - padT - padB;
+  const px = x => (padL + x * w).toFixed(1);
+  const py = y => (padT + (1 - Math.max(0, Math.min(1, y))) * h).toFixed(1);
+
+  const sample = gainRaw => {
+    const pts = [];
+    for (let i = 0; i <= 40; i++) {
+      const x = i / 40;
+      const g = Math.pow(x, gamma);
+      const effGain = (keepHue && gainRaw > 1 && g > 0) ? Math.min(gainRaw, 1 / g) : gainRaw;
+      let y = Math.max(0, Math.min(1, g * effGain));
+      if (floor > 0 && y < floor) y = floor;
+      pts.push((i === 0 ? "M" : "L") + px(x) + "," + py(y));
+    }
+    return pts.join(" ");
+  };
+
+  const floorColor = warm ? "#ff9f0a" : "#98989d";
+  const floorLine = floor > 0
+    ? `<line x1="${padL}" y1="${py(floor)}" x2="${padL + w}" y2="${py(floor)}" stroke="${floorColor}" stroke-width="1.5" stroke-dasharray="4 3"/>`
+    : "";
+  const nightNote = S.nightActive
+    ? `<text x="${padL + w - 2}" y="${padT + 10}" text-anchor="end" font-size="10" fill="#30c15a" font-weight="600">${T("Mode nuit", "Night")}</text>`
+    : "";
+
+  svg.innerHTML = `
+    <g stroke="currentColor" stroke-opacity="0.12" stroke-width="1">
+      <line x1="${padL}" y1="${py(0)}" x2="${padL + w}" y2="${py(0)}"/>
+      <line x1="${padL}" y1="${py(0.5)}" x2="${padL + w}" y2="${py(0.5)}"/>
+      <line x1="${padL}" y1="${py(1)}" x2="${padL + w}" y2="${py(1)}"/>
+      <line x1="${px(0)}" y1="${padT}" x2="${px(0)}" y2="${padT + h}"/>
+      <line x1="${px(0.5)}" y1="${padT}" x2="${px(0.5)}" y2="${padT + h}"/>
+      <line x1="${px(1)}" y1="${padT}" x2="${px(1)}" y2="${padT + h}"/>
+    </g>
+    <line x1="${px(0)}" y1="${py(0)}" x2="${px(1)}" y2="${py(1)}" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2" stroke-dasharray="3 3"/>
+    ${floorLine}
+    <path d="${sample(whiteBri)}" fill="none" stroke="#98989d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${sample(bri)}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    ${nightNote}
+    <text x="${padL - 4}" y="${py(1) * 1 + 4}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">100</text>
+    <text x="${padL - 4}" y="${py(0.5) * 1 + 3}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">50</text>
+    <text x="${padL - 4}" y="${py(0) * 1 + 3}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">0</text>
+    <text x="${padL + w / 2}" y="126" text-anchor="middle" font-size="9.5" fill="currentColor" opacity="0.55">${T("Entrée Ambilight (0 → 100 %)", "Ambilight input (0 → 100%)")}</text>`;
+  const flLeg = document.getElementById("curve-floor-leg");
+  if (flLeg) {
+    flLeg.style.display = floor > 0 ? "inline-flex" : "none";
+    const sw = flLeg.querySelector("i");
+    if (sw) sw.style.background = floorColor;
+  }
+}
+
+function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m > 0) return `${m}m ${String(r).padStart(2, "0")}s`;
+  return `${r}s`;
+}
+
+function renderDiagnosticsPanel(resp) {
+  const box = document.getElementById("diag-content");
+  if (!box) return;
+  lastDiag = resp;
+  const d = (resp && resp.diagnostics) || {};
+  const srcMap = { processed: "processed", measured: "measured", none: "—" };
+  const src = srcMap[d.activeSource] || esc(d.activeSource || "—");
+  const errs = Array.isArray(d.recentErrors) ? d.recentErrors : [];
+  const errHtml = errs.length
+    ? errs.map(e => `<div class="diag-err-row"><span class="muted">${esc(e.time || "")}</span> ${esc(e.message || "")}</div>`).join("")
+    : `<div class="muted">${T("Aucune erreur récente.", "No recent errors.")}</div>`;
+  box.innerHTML = `
+    <div class="diag-grid">
+      <div class="diag-cell"><small>${T("Source active", "Active source")}</small><b>${src}</b></div>
+      <div class="diag-cell"><small>${T("Durée session", "Session uptime")}</small><b>${fmtUptime(d.sessionUptimeSec)}</b></div>
+      <div class="diag-cell"><small>${T("TV lus / modifiés", "TV read / changed")}</small><b>${Number(d.tvReadFps || 0).toFixed(1)} / ${Number(d.tvChangedFps || 0).toFixed(1)} fps</b></div>
+      <div class="diag-cell"><small>${T("Envoyé Hue / cible", "Hue sent / target")}</small><b>${Number(d.sentFps || 0).toFixed(1)} / ${Number(resp?.targetFps || S.targetFps || 0)} fps</b></div>
+      <div class="diag-cell"><small>${T("Latence TV (moy/max)", "TV latency (avg/max)")}</small><b>${Number(d.avgReadLatencyMs || 0).toFixed(1)} / ${Math.round(Number(d.maxReadLatencyMs || 0))} ms</b></div>
+      <div class="diag-cell"><small>${T("Reconnexions / erreurs", "Reconnects / read errs")}</small><b>${Number(d.reconnects || 0)} / ${Number(d.readErrors || 0)}</b></div>
+    </div>
+    <div class="muted" style="font-size:12px;margin-bottom:6px">${T("Lectures valides", "Valid reads")}: ${Number(d.validReads || 0)} · ${T("Répétées", "Repeated")}: ${Number(d.repeatedReads || 0)} · ${T("Sessions", "Sessions")}: ${Number(d.sessionsStarted || 0)}</div>
+    <div class="diag-errs">${errHtml}</div>`;
+}
+
 function renderLightsPanel(names) {
   const box = document.getElementById("lights-list");
   if (!box) return;
@@ -282,6 +414,19 @@ function updateNightBadge() {
   }
 }
 
+function updatePauseButton() {
+  const btn = document.getElementById("btnPause");
+  if (!btn) return;
+  if (S.mode === "off") {
+    btn.textContent = T("Reprendre", "Resume");
+    btn.className = "btn sm";
+  } else {
+    rememberActiveMode(S.mode);
+    btn.textContent = T("Pause", "Pause");
+    btn.className = "btn soft sm";
+  }
+}
+
 function syncTuningControlsFromState() {
   Object.keys(SLIDERS).forEach(key => {
     const c = SLIDERS[key];
@@ -295,6 +440,8 @@ function syncTuningControlsFromState() {
   });
   const warm = document.getElementById("minBrightnessWarm");
   if (warm) warm.checked = S.minBrightnessWarm !== false;
+  const ph = document.getElementById("preserveHue");
+  if (ph) ph.checked = !!S.preserveHue;
   const nEn = document.getElementById("nightEnabled");
   if (nEn) nEn.checked = !!S.nightEnabled;
   const nStart = document.getElementById("nightStart");
@@ -302,6 +449,8 @@ function syncTuningControlsFromState() {
   const nEnd = document.getElementById("nightEnd");
   if (nEnd && S.nightEnd) nEnd.value = S.nightEnd;
   updateNightBadge();
+  updatePauseButton();
+  updateCurve();
   const chips = document.getElementById("preset-chips");
   if (chips) {
     chips.innerHTML = presetChipsHtml();
@@ -497,11 +646,18 @@ const screens = {
   },
 
   settings() {
+    rememberActiveMode(S.mode);
     const modes = [["ambilight", T("Avec Ambilight", "With Ambilight")], ["always", T("Toujours", "Always")], ["off", T("Désactivé", "Off")]];
     render(`
     <div class="eyebrow">AmbiHue Sync</div>
     <h1>${T("Paramètres", "Settings")}</h1>
-    <div class="card"><div class="status" id="st"><i></i><span>…</span></div><p id="sub" style="margin:8px 0 0;font-size:15px"></p></div>
+    <div class="card">
+      <div class="status-head">
+        <div class="status" id="st"><i></i><span>…</span></div>
+        <button type="button" class="btn soft sm" id="btnPause">${S.mode === "off" ? T("Reprendre", "Resume") : T("Pause", "Pause")}</button>
+      </div>
+      <p id="sub" style="margin:8px 0 0;font-size:15px"></p>
+    </div>
 
     <h2>Sync</h2>
     <div class="card">
@@ -540,6 +696,14 @@ const screens = {
           <small>${T("Appliquée au plancher anti-noir OLED pour un rendu doux", "Applied to the OLED black floor for a warm glow")}</small></div>
         <label class="switch"><input id="minBrightnessWarm" type="checkbox" ${S.minBrightnessWarm !== false ? "checked" : ""}><span></span></label>
       </div>
+      <div class="curve-box">
+        <svg id="curve-svg" class="curve-svg" viewBox="0 0 320 132" role="img" aria-label="${T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor")}"></svg>
+        <div class="curve-legend">
+          <span><i style="background:var(--accent)"></i>${T("Couleurs saturées", "Saturated colours")}</span>
+          <span><i style="background:#98989d"></i>${T("Blancs / gris", "Whites / greys")}</span>
+          <span id="curve-floor-leg" style="display:none"><i style="background:#ff9f0a"></i>${T("Plancher OLED", "OLED floor")}</span>
+        </div>
+      </div>
     </div>
     <details><summary>${T("Réglages fins", "Fine-tuning")}</summary>
       <div class="det-body">
@@ -547,6 +711,11 @@ const screens = {
         ${slider("sceneCut", S.sceneCut ?? 0.35)}
         ${slider("spread", S.spread ?? 0.45)}
         ${slider("targetFps", S.targetFps ?? 25)}
+        <div class="row">
+          <div class="grow"><label for="preserveHue">${T("Préserver les teintes (> 100 %)", "Preserve hue above 100%")}</label>
+            <small>${T("Évite la dérive des couleurs vives vers le jaune quand la luminosité dépasse 100 %", "Prevents bright colours shifting toward yellow above 100% brightness")}</small></div>
+          <label class="switch"><input id="preserveHue" type="checkbox" ${S.preserveHue ? "checked" : ""}><span></span></label>
+        </div>
       </div>
     </details>
     <details><summary>${T("Mode nuit automatique", "Automatic night mode")} <span id="night-badge" class="tag" style="margin-left:6px"></span></summary>
@@ -579,6 +748,19 @@ const screens = {
       <div class="det-body" id="lights-list"><p style="font-size:14px;margin:4px 0 0">${T("Chargement des lampes …", "Loading lights …")}</p></div>
     </details>
 
+    <h2>${T("Diagnostic", "Diagnostics")}</h2>
+    <details id="diag-det"><summary>${T("Console de diagnostic", "Diagnostics console")}</summary>
+      <div class="det-body">
+        <div id="diag-content"><p style="font-size:14px;margin:4px 0 0">${T("Ouvrez pour charger les mesures en direct …", "Open to load live measurements …")}</p></div>
+        <div class="btn-row">
+          <button type="button" class="btn soft" id="btnDiagRefresh">${T("Actualiser", "Refresh")}</button>
+          <button type="button" class="btn soft" id="btnDiagCopy">${T("Copier le rapport", "Copy report")}</button>
+          <button type="button" class="btn soft" id="btnDiagReset">${T("Réinitialiser", "Reset")}</button>
+        </div>
+        <div id="diag-fb" class="fb" role="status"></div>
+      </div>
+    </details>
+
     <h2>${T("Sauvegarde & import JSON", "JSON backup & import")}</h2>
     <details><summary>${T("Exporter ou importer les réglages", "Export or import settings")}</summary>
       <div class="det-body">
@@ -601,17 +783,38 @@ const screens = {
     <div class="card">
       <div class="row"><div class="grow">Hue Bridge<small>${esc(S.bridgeIp || "–")}</small></div><button type="button" class="btn ghost sm" id="rehue">${T("Réappairer", "Re-pair")}</button></div>
       <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${S.tvPaired ? T("appairé", "paired") : "–"}</small></div><button type="button" class="btn ghost sm" id="retv">${T("Réappairer", "Re-pair")}</button></div>
+      <div class="row"><div class="grow">${T("Accès téléphone (QR code)", "Phone access (QR code)")}<small>${T("Révoquer les autres appareils connectés", "Revoke all other connected devices")}</small></div><button type="button" class="btn ghost sm" id="btnRotateToken">${T("Régénérer", "Regenerate")}</button></div>
     </div>
+    <div id="conn-fb" class="fb" role="status"></div>
     <button type="button" class="btn danger" id="reset">${T("Tout réinitialiser", "Reset everything")}</button>
     <footer>AmbiHue Sync ${esc(S.version)}<br>${T("Projet non officiel – non affilié à Philips, TP Vision ou Signify.", "Unofficial project – not affiliated with Philips, TP Vision or Signify.")}</footer>`);
 
     document.querySelectorAll("#mode button").forEach(b => b.onclick = async () => {
       document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x === b));
+      S.mode = b.dataset.v;
+      rememberActiveMode(S.mode);
+      updatePauseButton();
       await api("settings", { mode: b.dataset.v });
     });
     document.querySelectorAll("#smode button").forEach(b => b.onclick = async () => {
       document.querySelectorAll("#smode button").forEach(x => x.classList.toggle("on", x === b));
       await api("settings", { stripMode: b.dataset.v });
+    });
+
+    on("btnPause", "click", async () => {
+      const next = S.mode === "off" ? getLastActiveMode() : "off";
+      if (S.mode !== "off") rememberActiveMode(S.mode);
+      S.mode = next;
+      document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x.dataset.v === next));
+      updatePauseButton();
+      await api("settings", { mode: next }).catch(() => {});
+      await refresh().catch(() => {});
+      const st = document.getElementById("st"), sub = document.getElementById("sub");
+      if (st && sub) {
+        const [cls, txt, s2] = statusText();
+        st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
+      }
+      updatePauseButton();
     });
 
     bindPresetChips();
@@ -629,13 +832,20 @@ const screens = {
 
     on("minBrightnessWarm", "change", async e => {
       S.minBrightnessWarm = e.target.checked;
+      updateCurve();
       await api("settings", { minBrightnessWarm: e.target.checked }).catch(() => {});
+    });
+    on("preserveHue", "change", async e => {
+      S.preserveHue = e.target.checked;
+      updateCurve();
+      await api("settings", { preserveHue: e.target.checked }).catch(() => {});
     });
     on("nightEnabled", "change", async e => {
       S.nightEnabled = e.target.checked;
       await api("settings", { nightEnabled: e.target.checked }).catch(() => {});
       await refresh().catch(() => {});
       updateNightBadge();
+      updateCurve();
     });
     on("nightStart", "change", async e => {
       if (!e.target.value) return;
@@ -643,6 +853,7 @@ const screens = {
       await api("settings", { nightStart: e.target.value }).catch(() => {});
       await refresh().catch(() => {});
       updateNightBadge();
+      updateCurve();
     });
     on("nightEnd", "change", async e => {
       if (!e.target.value) return;
@@ -650,8 +861,10 @@ const screens = {
       await api("settings", { nightEnd: e.target.value }).catch(() => {});
       await refresh().catch(() => {});
       updateNightBadge();
+      updateCurve();
     });
     updateNightBadge();
+    updateCurve();
 
     const lightsDet = document.getElementById("lights-det");
     let lightsLoaded = false;
@@ -666,6 +879,38 @@ const screens = {
       }
     };
     if (lightsDet) lightsDet.addEventListener("toggle", () => { if (lightsDet.open) ensureLightsLoaded(); });
+
+    const diagDet = document.getElementById("diag-det");
+    const fetchDiagnostics = async () => {
+      const r = await api("diagnostics").catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("diag-fb", T("Impossible de charger le diagnostic.", "Could not load diagnostics."), "err");
+      renderDiagnosticsPanel(r);
+    };
+    if (diagDet) diagDet.addEventListener("toggle", () => {
+      if (diagDet.open) {
+        fetchDiagnostics();
+        if (!diagTimer) diagTimer = setInterval(fetchDiagnostics, 2000);
+      } else if (diagTimer) {
+        clearInterval(diagTimer);
+        diagTimer = null;
+      }
+    });
+    on("btnDiagRefresh", "click", async () => {
+      await fetchDiagnostics();
+      setFeedback("diag-fb", T("Mesures actualisées.", "Diagnostics refreshed."), "ok");
+    });
+    on("btnDiagCopy", "click", async () => {
+      if (!lastDiag) await fetchDiagnostics();
+      if (!lastDiag) return;
+      const ok = await copyText(JSON.stringify(lastDiag, null, 2));
+      setFeedback("diag-fb", ok ? T("Rapport copié.", "Report copied.") : T("Copie impossible.", "Copy failed."), ok ? "ok" : "err");
+    });
+    on("btnDiagReset", "click", async () => {
+      const r = await api("diagnostics/reset", {}).catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("diag-fb", T("Réinitialisation impossible.", "Reset failed."), "err");
+      await fetchDiagnostics();
+      setFeedback("diag-fb", T("Compteurs réinitialisés.", "Counters reset."), "ok");
+    });
 
     on("btnExport", "click", async () => {
       const r = await api("config/export").catch(e => ({ ok: false, error: e.message }));
@@ -693,6 +938,15 @@ const screens = {
       setFeedback("json-fb", T(`${count} paramètre(s) importé(s).`, `${count} setting(s) imported.`), "ok");
     });
 
+    on("btnRotateToken", "click", async () => {
+      if (!confirm(T("Générer un nouveau QR code ? Les autres téléphones devront rescanner le code affiché sur la TV.", "Generate a new QR code? Other phones will need to scan the TV code again."))) return;
+      const r = await api("token/rotate", {}).catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok || !r.token) return setFeedback("conn-fb", T("Rotation impossible.", "Token rotation failed."), "err");
+      token = r.token;
+      try { localStorage.setItem("ambihue-token", token); } catch {}
+      setFeedback("conn-fb", T("Nouveau QR code généré. Ce téléphone reste connecté.", "New QR code generated. This phone stays connected."), "ok");
+    });
+
     bindSliders();
     on("area", "click", () => go("area"));
     on("lights", "click", () => lightsForm(false));
@@ -709,6 +963,8 @@ const screens = {
       const [cls, txt, s2] = statusText();
       st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
       updateNightBadge();
+      updatePauseButton();
+      updateCurve();
     };
     upd(); timers.push(setInterval(upd, 2000));
   }
@@ -755,6 +1011,7 @@ function bindSliders() {
       const apiVal = c.scale === 1 ? uiVal : uiVal / c.scale;
       S[r.id] = apiVal;
       document.getElementById(r.id + "-v").textContent = c.fmt(uiVal);
+      updateCurve();
       clearTimeout(timersById[r.id]);
       timersById[r.id] = setTimeout(async () => {
         await api("settings", { [r.id]: apiVal }).catch(() => {});
@@ -762,6 +1019,7 @@ function bindSliders() {
         const chips = document.getElementById("preset-chips");
         if (chips) { chips.innerHTML = presetChipsHtml(); bindPresetChips(); }
         updateNightBadge();
+        updateCurve();
       }, 250);
     };
   });

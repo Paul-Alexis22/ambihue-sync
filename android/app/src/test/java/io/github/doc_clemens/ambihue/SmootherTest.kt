@@ -273,4 +273,64 @@ class SmootherTest {
         assertEquals(0.25f, clamped[1], eps)
         assertEquals(0.25f, clamped[2], eps)
     }
+
+    @Test
+    fun preserveHueKeepsColorRatioOnBrightColorsAbove100Percent() {
+        val sOff = Smoother { 0L }
+        val sOn = Smoother { 0L }
+        val orange = mapOf(0 to floatArrayOf(0.9f, 0.4f, 0f))
+
+        val off = sOff.step(
+            target = orange,
+            tauMs = 0,
+            brightness = 1.35f,
+            saturation = 1f,
+            gamma = 1f,
+            whiteBrightness = 1.35f,
+            preserveHue = false,
+        ).getValue(0)
+        val on = sOn.step(
+            target = orange,
+            tauMs = 0,
+            brightness = 1.35f,
+            saturation = 1f,
+            gamma = 1f,
+            whiteBrightness = 1.35f,
+            preserveHue = true,
+        ).getValue(0)
+
+        // Without preserveHue, red clips to 1.0 while green boosts -> hue drifts toward yellow
+        assertEquals(1f, off[0], eps)
+        assertEquals(0.4f * 1.35f, off[1], eps)
+
+        // With preserveHue, gain caps at 1 / 0.9 so R:G ratio stays 0.9:0.4 = 2.25
+        assertEquals(1f, on[0], eps)
+        assertEquals(0.4f / 0.9f, on[1], eps)
+        assertEquals(0f, on[2], eps)
+        assertEquals(0.9f / 0.4f, on[0] / on[1], 1e-3f)
+        assertTrue("preserveHue should prevent yellow drift (${on[1]} < ${off[1]})", on[1] < off[1])
+    }
+
+    @Test
+    fun preserveHueMatchesBaselineForDimColorsBlackAndLowWhiteGain() {
+        val sOff = Smoother { 0L }
+        val sOn = Smoother { 0L }
+
+        // Dim non-clipping color: 0.5 * 1.35 = 0.675 <= 1.0 -> identical output
+        val dim = mapOf(0 to floatArrayOf(0.5f, 0.2f, 0f))
+        val dimOff = sOff.step(dim, tauMs = 0, brightness = 1.35f, saturation = 1f, gamma = 1f, whiteBrightness = 1.35f, preserveHue = false).getValue(0)
+        val dimOn = sOn.step(dim, tauMs = 0, brightness = 1.35f, saturation = 1f, gamma = 1f, whiteBrightness = 1.35f, preserveHue = true).getValue(0)
+        for (i in 0..2) assertEquals(dimOff[i], dimOn[i], eps)
+
+        // Pure black: no NaN / division by zero
+        val black = sOn.step(mapOf(0 to floatArrayOf(0f, 0f, 0f)), tauMs = 0, brightness = 1.5f, saturation = 1f, gamma = 1f, whiteBrightness = 1.5f, preserveHue = true).getValue(0)
+        for (v in black) {
+            assertTrue("finite", v.isFinite())
+            assertEquals(0f, v, eps)
+        }
+
+        // Pure white with whiteBrightness = 0.30 (rawGain <= 1f): unaffected by preserveHue
+        val white = sOn.step(mapOf(0 to floatArrayOf(1f, 1f, 1f)), tauMs = 0, brightness = 1.35f, saturation = 1.35f, gamma = 1.6f, whiteBrightness = 0.30f, preserveHue = true).getValue(0)
+        for (v in white) assertEquals(0.30f, v, eps)
+    }
 }
