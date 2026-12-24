@@ -111,25 +111,25 @@ class MainActivity : Activity() {
             url.text = u?.substringBefore("/?") ?: ""
         }
         if (u == null) {
-            title.text = t("Kein Netzwerk", "No network")
-            subtitle.text = t("Verbinde den Fernseher mit deinem WLAN oder LAN.", "Connect the TV to your Wi-Fi or LAN.")
+            title.text = t("Pas de réseau", "No network")
+            subtitle.text = t("Connectez le téléviseur au Wi-Fi ou par câble Ethernet.", "Connect the TV to your Wi-Fi or LAN.")
             pill.visibility = View.GONE
             return
         }
         if (!prefs.ready) {
-            title.text = t("Willkommen", "Welcome")
-            subtitle.text = t("Scanne den QR-Code mit deinem Handy,\num die Einrichtung zu starten.", "Scan the QR code with your phone\nto start the setup.")
+            title.text = t("Bienvenue", "Welcome")
+            subtitle.text = t("Scannez le QR code avec votre téléphone\npour démarrer la configuration.", "Scan the QR code with your phone\nto start the setup.")
             pill.visibility = View.GONE
             return
         }
-        title.text = t("Alles bereit", "All set")
-        subtitle.text = t("Scanne den QR-Code, um die\nEinstellungen zu ändern.", "Scan the QR code to\nchange the settings.")
+        title.text = t("Tout est prêt", "All set")
+        subtitle.text = t("Scannez le QR code pour\nmodifier les réglages.", "Scan the QR code to\nchange the settings.")
         pill.visibility = View.VISIBLE
         pill.text = when {
-            prefs.mode == "off" -> "○  " + t("Ausgeschaltet", "Turned off")
-            SyncService.status.get() == SyncService.Status.SYNCING -> "●  " + t("Aktiv – Hue folgt dem Ambilight", "Active – Hue follows Ambilight")
+            prefs.mode == "off" -> "○  " + t("Désactivé", "Turned off")
+            SyncService.status.get() == SyncService.Status.SYNCING -> "●  " + t("Actif – Hue suit l'Ambilight", "Active – Hue follows Ambilight")
             SyncService.status.get() == SyncService.Status.ERROR -> "!  " + SyncService.lastError.get().take(60)
-            else -> "○  " + t("Bereit – wartet auf Ambilight", "Ready – waiting for Ambilight")
+            else -> "○  " + t("Prêt – en attente d'Ambilight", "Ready – waiting for Ambilight")
         }
     }
 

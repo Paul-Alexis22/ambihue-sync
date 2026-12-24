@@ -21,6 +21,6 @@ object Net {
     }
     val anyHost = HostnameVerifier { _, _ -> true }
 
-    fun t(de: String, en: String): String =
-        if (java.util.Locale.getDefault().language == "de") de else en
+    fun t(fr: String, en: String): String =
+        if (java.util.Locale.getDefault().language == "fr") fr else en
 }
