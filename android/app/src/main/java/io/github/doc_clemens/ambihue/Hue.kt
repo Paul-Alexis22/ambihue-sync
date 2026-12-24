@@ -15,6 +15,7 @@ import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramSocket
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.security.SecureRandom
@@ -23,7 +24,12 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 
 /** Philips Hue bridge: discovery, pairing, CLIP v2 REST. */
-class Hue(val ip: String, var appKey: String? = null) {
+class Hue(
+    val ip: String,
+    var appKey: String? = null,
+    private val port: Int = 443,
+    private val scheme: String = "https",
+) {
 
     data class Resp(val code: Int, val body: String)
 
@@ -31,10 +37,13 @@ class Hue(val ip: String, var appKey: String? = null) {
     private fun hostForUrl(): String = if (':' in cleanIp) "[$cleanIp]" else cleanIp
 
     fun req(method: String, path: String, body: String? = null, close: Boolean = false): Resp {
-        val c = URL("https://${hostForUrl()}$path").openConnection() as HttpsURLConnection
+        val portPart = if ((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) "" else ":$port"
+        val c = URL("$scheme://${hostForUrl()}$portPart$path").openConnection() as HttpURLConnection
         try {
-            c.sslSocketFactory = Net.sslFactory
-            c.hostnameVerifier = Net.anyHost
+            if (c is HttpsURLConnection) {
+                c.sslSocketFactory = Net.sslFactory
+                c.hostnameVerifier = Net.anyHost
+            }
             c.connectTimeout = 4000; c.readTimeout = 4000
             c.requestMethod = method
             if (close) c.setRequestProperty("Connection", "close")
@@ -52,8 +61,8 @@ class Hue(val ip: String, var appKey: String? = null) {
         }
     }
 
-    fun get(res: String): JSONArray =
-        runCatching { JSONObject(req("GET", "/clip/v2/resource/$res").body).optJSONArray("data") }.getOrNull() ?: JSONArray()
+    fun get(res: String, close: Boolean = false): JSONArray =
+        runCatching { JSONObject(req("GET", "/clip/v2/resource/$res", close = close).body).optJSONArray("data") }.getOrNull() ?: JSONArray()
 
     fun put(res: String, body: JSONObject, close: Boolean = false) = req("PUT", "/clip/v2/resource/$res", body.toString(), close)
 
@@ -68,23 +77,49 @@ class Hue(val ip: String, var appKey: String? = null) {
 
     fun areas(): List<Area> {
         val a = get("entertainment_configuration")
-        return (0 until a.length()).map { a.getJSONObject(it) }.map {
-            Area(it.getString("id"), it.getJSONObject("metadata").getString("name"), it.getJSONArray("channels"))
+        val out = ArrayList<Area>()
+        for (i in 0 until a.length()) {
+            val it = a.optJSONObject(i) ?: continue
+            val id = it.optString("id").takeIf { s -> s.isNotEmpty() } ?: continue
+            val name = it.optJSONObject("metadata")?.optString("name") ?: id
+            val ch = it.optJSONArray("channels") ?: JSONArray()
+            out.add(Area(id, name, ch))
         }
+        return out
     }
 
     /** channel_id -> light (device) name */
     fun channelNames(area: Area): Map<Int, String> {
-        val ents = get("entertainment").let { a -> (0 until a.length()).associate { a.getJSONObject(it).let { e -> e.getString("id") to e } } }
-        val devs = get("device").let { a -> (0 until a.length()).associate { a.getJSONObject(it).let { d -> d.getString("id") to d } } }
+        val ents = get("entertainment").let { a ->
+            buildMap {
+                for (i in 0 until a.length()) {
+                    val e = a.optJSONObject(i) ?: continue
+                    val id = e.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                    put(id, e)
+                }
+            }
+        }
+        val devs = get("device").let { a ->
+            buildMap {
+                for (i in 0 until a.length()) {
+                    val d = a.optJSONObject(i) ?: continue
+                    val id = d.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                    put(id, d)
+                }
+            }
+        }
         val out = HashMap<Int, String>()
         for (i in 0 until area.channels.length()) {
-            val ch = area.channels.getJSONObject(i)
-            val members = ch.getJSONArray("members")
+            val ch = area.channels.optJSONObject(i) ?: continue
+            if (!ch.has("channel_id")) continue
+            val members = ch.optJSONArray("members") ?: continue
             if (members.length() == 0) continue
-            val e = ents[members.getJSONObject(0).getJSONObject("service").getString("rid")] ?: continue
-            val d = devs[e.getJSONObject("owner").getString("rid")] ?: continue
-            out[ch.getInt("channel_id")] = d.getJSONObject("metadata").getString("name")
+            val eRid = members.optJSONObject(0)?.optJSONObject("service")?.optString("rid")?.takeIf { it.isNotEmpty() } ?: continue
+            val e = ents[eRid] ?: continue
+            val dRid = e.optJSONObject("owner")?.optString("rid")?.takeIf { it.isNotEmpty() } ?: continue
+            val d = devs[dRid] ?: continue
+            val name = d.optJSONObject("metadata")?.optString("name")?.takeIf { it.isNotEmpty() } ?: continue
+            out[ch.getInt("channel_id")] = name
         }
         return out
     }
@@ -92,15 +127,26 @@ class Hue(val ip: String, var appKey: String? = null) {
     /** Gradient lights in an area (light name -> CLIP light id) that accept 5 colour points via REST. */
     fun gradientLights(area: Area): Map<String, String> {
         val ids = lightIds(area)
-        val devs = get("device").let { a -> (0 until a.length()).associate { a.getJSONObject(it).let { d -> d.getString("id") to d.getJSONObject("metadata").getString("name") } } }
+        val devs = get("device").let { a ->
+            buildMap {
+                for (i in 0 until a.length()) {
+                    val d = a.optJSONObject(i) ?: continue
+                    val id = d.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                    val name = d.optJSONObject("metadata")?.optString("name")?.takeIf { it.isNotEmpty() } ?: continue
+                    put(id, name)
+                }
+            }
+        }
         val lights = get("light")
         val out = HashMap<String, String>()
         for (i in 0 until lights.length()) {
-            val l = lights.getJSONObject(i)
-            if (l.getString("id") !in ids) continue
+            val l = lights.optJSONObject(i) ?: continue
+            val lid = l.optString("id").takeIf { it.isNotEmpty() } ?: continue
+            if (lid !in ids) continue
             if ((l.optJSONObject("gradient")?.optInt("points_capable", 0) ?: 0) < 5) continue
-            val name = devs[l.getJSONObject("owner").getString("rid")] ?: continue
-            out[name] = l.getString("id")
+            val ownerRid = l.optJSONObject("owner")?.optString("rid")?.takeIf { it.isNotEmpty() } ?: continue
+            val name = devs[ownerRid] ?: continue
+            out[name] = lid
         }
         return out
     }
@@ -111,8 +157,8 @@ class Hue(val ip: String, var appKey: String? = null) {
         val devs = get("device")
         val out = HashMap<String, Pair<String, String>>()
         for (i in 0 until devs.length()) {
-            val d = devs.getJSONObject(i)
-            val n = d.getJSONObject("metadata").getString("name")
+            val d = devs.optJSONObject(i) ?: continue
+            val n = d.optJSONObject("metadata")?.optString("name")?.takeIf { it.isNotEmpty() } ?: continue
             if (n !in names) continue
             val pd = d.optJSONObject("product_data") ?: continue
             out[n] = pd.optString("model_id") to pd.optString("product_name")
@@ -125,15 +171,32 @@ class Hue(val ip: String, var appKey: String? = null) {
 
     /** Light ids (CLIP v2 "light" resources) that belong to the channels of an area. */
     fun lightIds(area: Area): Set<String> {
-        val ents = get("entertainment").let { a -> (0 until a.length()).associate { a.getJSONObject(it).let { e -> e.getString("id") to e } } }
+        val ents = get("entertainment").let { a ->
+            buildMap {
+                for (i in 0 until a.length()) {
+                    val e = a.optJSONObject(i) ?: continue
+                    val id = e.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                    put(id, e)
+                }
+            }
+        }
         val lights = get("light")
-        val byOwner = (0 until lights.length()).associate { lights.getJSONObject(it).let { l -> l.getJSONObject("owner").getString("rid") to l.getString("id") } }
+        val byOwner = buildMap {
+            for (i in 0 until lights.length()) {
+                val l = lights.optJSONObject(i) ?: continue
+                val ownerRid = l.optJSONObject("owner")?.optString("rid")?.takeIf { it.isNotEmpty() } ?: continue
+                val lid = l.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                put(ownerRid, lid)
+            }
+        }
         val out = HashSet<String>()
         for (i in 0 until area.channels.length()) {
-            val members = area.channels.getJSONObject(i).getJSONArray("members")
+            val members = area.channels.optJSONObject(i)?.optJSONArray("members") ?: continue
             for (m in 0 until members.length()) {
-                val e = ents[members.getJSONObject(m).getJSONObject("service").getString("rid")] ?: continue
-                byOwner[e.getJSONObject("owner").getString("rid")]?.let { out.add(it) }
+                val eRid = members.optJSONObject(m)?.optJSONObject("service")?.optString("rid")?.takeIf { it.isNotEmpty() } ?: continue
+                val e = ents[eRid] ?: continue
+                val ownerRid = e.optJSONObject("owner")?.optString("rid")?.takeIf { it.isNotEmpty() } ?: continue
+                byOwner[ownerRid]?.let { out.add(it) }
             }
         }
         return out
@@ -145,38 +208,50 @@ class Hue(val ip: String, var appKey: String? = null) {
         val scenes = get("scene")
         val active = ArrayList<String>()
         for (i in 0 until scenes.length()) {
-            val s = scenes.getJSONObject(i)
+            val s = scenes.optJSONObject(i) ?: continue
+            val sid = s.optString("id").takeIf { it.isNotEmpty() } ?: continue
             if (s.optJSONObject("status")?.optString("active", "inactive") == "inactive") continue
             val acts = s.optJSONArray("actions") ?: continue
-            if ((0 until acts.length()).any { acts.getJSONObject(it).getJSONObject("target").getString("rid") in ids }) active.add(s.getString("id"))
+            val touches = (0 until acts.length()).any {
+                acts.optJSONObject(it)?.optJSONObject("target")?.optString("rid") in ids
+            }
+            if (touches) active.add(sid)
         }
         val states = HashMap<String, JSONObject>()
         val lights = get("light")
         for (i in 0 until lights.length()) {
-            val l = lights.getJSONObject(i)
-            if (l.getString("id") !in ids) continue
-            val st = JSONObject().put("on", JSONObject().put("on", l.getJSONObject("on").getBoolean("on")))
-            l.optJSONObject("dimming")?.let { st.put("dimming", JSONObject().put("brightness", it.getDouble("brightness"))) }
+            val l = lights.optJSONObject(i) ?: continue
+            val lid = l.optString("id").takeIf { it.isNotEmpty() } ?: continue
+            if (lid !in ids) continue
+            val onObj = l.optJSONObject("on") ?: continue
+            val isOn = onObj.optBoolean("on", false)
+            val st = JSONObject().put("on", JSONObject().put("on", isOn))
+            l.optJSONObject("dimming")?.optDouble("brightness", Double.NaN)?.takeIf { it.isFinite() }?.let {
+                st.put("dimming", JSONObject().put("brightness", it))
+            }
             val mirek = l.optJSONObject("color_temperature")?.opt("mirek")
             val mirekValid = l.optJSONObject("color_temperature")?.optBoolean("mirek_valid", false) == true
             if (mirek is Number && mirekValid) st.put("color_temperature", JSONObject().put("mirek", mirek))
             else l.optJSONObject("color")?.optJSONObject("xy")?.let { st.put("color", JSONObject().put("xy", it)) }
             l.optJSONObject("gradient")?.optJSONArray("points")?.takeIf { it.length() > 0 }?.let { st.put("gradient", JSONObject().put("points", it)) }
-            states[l.getString("id")] = st
+            states[lid] = st
         }
         return Snapshot(active, states)
     }
 
     /** After streaming: recall the scenes that were active, otherwise write back each light's state. */
-    fun restore(s: Snapshot) {
-        Thread.sleep(300)
+    fun restore(s: Snapshot, delayMs: Long = 300L) {
+        if (delayMs > 0) Thread.sleep(delayMs)
         if (s.scenes.isNotEmpty()) {
-            for (id in s.scenes) put("scene/$id", JSONObject().put("recall", JSONObject().put("action", "active")))
+            for (id in s.scenes) put("scene/$id", JSONObject().put("recall", JSONObject().put("action", "active")), close = true)
             return
         }
         for ((id, st) in s.lights) {
-            if (!st.getJSONObject("on").getBoolean("on")) { put("light/$id", JSONObject().put("on", JSONObject().put("on", false))); continue }
-            put("light/$id", st)
+            if (st.optJSONObject("on")?.optBoolean("on", false) != true) {
+                put("light/$id", JSONObject().put("on", JSONObject().put("on", false)), close = true)
+                continue
+            }
+            put("light/$id", st, close = true)
         }
     }
 

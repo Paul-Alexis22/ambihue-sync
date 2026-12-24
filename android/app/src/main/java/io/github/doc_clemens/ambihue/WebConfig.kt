@@ -8,28 +8,51 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 /**
  * Phone setup & settings: a small web app served by the TV on http://<tv-ip>:8099/.
  * The page itself is static (assets/web/index.html); everything else goes through a JSON API
  * that only answers requests carrying the token from the QR code shown on the TV.
  */
-class WebConfig(private val ctx: Context, private val prefs: Prefs) {
+class WebConfig(
+    private val ctx: Context?,
+    private val prefs: Prefs,
+    private val port: Int = PORT,
+    private val htmlProvider: () -> ByteArray = { ctx!!.assets.open("web/index.html").use { it.readBytes() } },
+    private val versionProvider: () -> String = { runCatching { ctx!!.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?" },
+    private val nowMinutesProvider: () -> Int = { NightSchedule.currentMinutesOfDay() },
+    private val lightsResolver: (() -> List<String>)? = null,
+) {
     private var server: ServerSocket? = null
+    private val started = CountDownLatch(1)
+    @Volatile var boundPort: Int = port
+        private set
     @Volatile private var tvPending: Pair<JointSpace, JointSpace.Pending>? = null
 
     fun start() {
         thread(name = "ambihue-web", isDaemon = true) {
-            runCatching {
-                val s = ServerSocket(PORT); server = s
-                while (!s.isClosed) {
-                    val c = runCatching { s.accept() }.getOrNull() ?: break
-                    thread(isDaemon = true) { runCatching { handle(c) }; runCatching { c.close() } }
+            try {
+                runCatching {
+                    val s = ServerSocket(port)
+                    server = s
+                    boundPort = s.localPort
+                    started.countDown()
+                    while (!s.isClosed) {
+                        val c = runCatching { s.accept() }.getOrNull() ?: break
+                        thread(isDaemon = true) { runCatching { handle(c) }; runCatching { c.close() } }
+                    }
                 }
+            } finally {
+                started.countDown()
             }
         }
     }
+
+    internal fun awaitStart(timeoutMs: Long = 3000): Boolean = started.await(timeoutMs, TimeUnit.MILLISECONDS)
 
     fun stop() { runCatching { server?.close() } }
 
@@ -68,7 +91,7 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
         }
 
         if (!path.startsWith("/api/")) {
-            val html = ctx.assets.open("web/index.html").use { it.readBytes() }
+            val html = htmlProvider()
             return reply(c, 200, html, "text/html; charset=utf-8")
         }
         val token = headers["x-token"] ?: query["t"] ?: ""
@@ -78,7 +101,7 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
         )
         if (!validToken) return replyJson(c, 403, JSONObject().put("error", "token"))
 
-        val len = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 32_768)
+        val len = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 65_536)
         val buf = ByteArray(len); var read = 0
         while (read < len) { val n = ins.read(buf, read, len - read); if (n < 0) break; read += n }
         val req = Req(parts[0], path, query, headers, if (read == len) buf else buf.copyOf(read))
@@ -105,7 +128,7 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
         "/api/state" -> state()
 
         "/api/hue/discover" -> {
-            val ip = prefs.bridgeIp ?: Hue.discover(ctx)
+            val ip = prefs.bridgeIp ?: Hue.discover(ctx ?: throw IllegalStateException("no context"))
             JSONObject().put("ok", ip != null).put("ip", ip)
         }
 
@@ -131,9 +154,34 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
             JSONObject().put("ok", true).put("areas", arr)
         }
 
+        "/api/lights" -> {
+            val cached = SyncService.knownLights.get()
+            val list = when {
+                cached.isNotEmpty() -> cached
+                lightsResolver != null -> runCatching { lightsResolver?.invoke().orEmpty() }.getOrDefault(emptyList()).also {
+                    if (it.isNotEmpty()) SyncService.knownLights.set(it.distinct())
+                }
+                prefs.huePaired && prefs.areaId != null -> runCatching {
+                    val h = hue()
+                    val a = h.areas().firstOrNull { it.id == prefs.areaId }
+                    if (a != null) h.channelNames(a).values.distinct().also {
+                        if (it.isNotEmpty()) SyncService.knownLights.set(it)
+                    } else emptyList()
+                }.getOrDefault(emptyList())
+                else -> emptyList()
+            }
+            val finalNames = if (list.isNotEmpty()) list.distinct() else prefs.lights.keys().asSequence().toList()
+            JSONObject().put("ok", true).put("lights", JSONArray(finalNames))
+        }
+
         "/api/strips" -> {
             val hue = hue()
             val a = hue.areas().firstOrNull { it.id == prefs.areaId } ?: throw IllegalStateException("no area")
+            if (SyncService.knownLights.get().isEmpty()) {
+                runCatching { hue.channelNames(a).values.distinct() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                    SyncService.knownLights.set(it)
+                }
+            }
             val strips = Strips.candidates(hue, a)
             JSONObject().put("ok", true).put("strips", Strips.toJson(strips, prefs.lights))
                 .put("tv", JSONObject().put("model", TvInfo.model ?: JSONObject.NULL).put("inch", TvInfo.diagonalInch ?: JSONObject.NULL)
@@ -160,9 +208,15 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
 
         "/api/settings" -> {
             val j = r.json()
-            fun dbl(k: String) = if (j.has(k) && !j.isNull(k)) j.optDouble(k, Double.NaN).takeIf { it.isFinite() } else null
-            fun intv(k: String) = dbl(k)?.toInt()
-            if (j.has("mode")) j.getString("mode").let { if (it in setOf("ambilight", "always", "off")) prefs.mode = it }
+            fun dbl(k: String): Double? {
+                if (!j.has(k) || j.isNull(k)) return null
+                val raw = j.opt(k)
+                return if (raw is Number) raw.toDouble().takeIf { it.isFinite() } else null
+            }
+            fun intv(k: String): Int? = dbl(k)?.roundToInt()
+            fun boolv(k: String): Boolean? = if (j.has(k) && !j.isNull(k)) j.opt(k) as? Boolean else null
+
+            if (j.has("mode") && !j.isNull("mode")) (j.opt("mode") as? String)?.let { if (it in setOf("ambilight", "always", "off")) prefs.mode = it }
             intv("smoothingMs")?.let { prefs.smoothingMs = it.coerceIn(0, 3000) }
             dbl("brightness")?.let { prefs.brightness = it.toFloat().coerceIn(0.05f, 1.5f) }
             dbl("whiteBrightness")?.let { prefs.whiteBrightness = it.toFloat().coerceIn(0f, 1.5f) }
@@ -170,13 +224,78 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
             dbl("gamma")?.let { prefs.gamma = it.toFloat().coerceIn(0.5f, 3f) }
             dbl("sceneCut")?.let { prefs.sceneCut = it.toFloat().coerceIn(0.05f, 1.05f) }
             dbl("spread")?.let { prefs.spread = it.toFloat().coerceIn(0.15f, 1.2f) }
-            intv("fps")?.let { prefs.fps = it.coerceIn(5, 25) }
-            if (j.has("stripMode")) j.getString("stripMode").let { if (it in setOf("fast", "precise")) prefs.stripMode = it }
-            if (j.has("tvWidthCm")) prefs.tvWidthCm = j.getInt("tvWidthCm").let { if (it <= 0) 0 else it.coerceIn(30, 400) }
-            if (j.has("flipRight")) prefs.flipRight = j.getBoolean("flipRight")
-            if (j.has("flipBottom")) prefs.flipBottom = j.getBoolean("flipBottom")
-            j.optJSONObject("lights")?.let { prefs.lights = it }
+            (intv("targetFps") ?: intv("fps"))?.let { prefs.fps = it.coerceIn(5, 25) }
+            dbl("minBrightness")?.let { prefs.minBrightness = it.toFloat().coerceIn(0f, 0.25f) }
+            boolv("minBrightnessWarm")?.let { prefs.minBrightnessWarm = it }
+            boolv("nightEnabled")?.let { prefs.nightEnabled = it }
+            intv("nightStartMin")?.let { prefs.nightStartMin = it.coerceIn(0, 1439) }
+            if (j.has("nightStart") && !j.isNull("nightStart")) {
+                NightSchedule.parseTimeMinutes(j.opt("nightStart") as? String)?.let { prefs.nightStartMin = it }
+            }
+            intv("nightEndMin")?.let { prefs.nightEndMin = it.coerceIn(0, 1439) }
+            if (j.has("nightEnd") && !j.isNull("nightEnd")) {
+                NightSchedule.parseTimeMinutes(j.opt("nightEnd") as? String)?.let { prefs.nightEndMin = it }
+            }
+            dbl("nightBrightnessScale")?.let { prefs.nightBrightnessScale = it.toFloat().coerceIn(0.1f, 1f) }
+            dbl("nightWhiteScale")?.let { prefs.nightWhiteScale = it.toFloat().coerceIn(0f, 1f) }
+            if (j.has("stripMode") && !j.isNull("stripMode")) (j.opt("stripMode") as? String)?.let { if (it in setOf("fast", "precise")) prefs.stripMode = it }
+            intv("tvWidthCm")?.let { prefs.tvWidthCm = if (it <= 0) 0 else it.coerceIn(30, 400) }
+            boolv("flipRight")?.let { prefs.flipRight = it }
+            boolv("flipBottom")?.let { prefs.flipBottom = it }
+            j.optJSONObject("light")?.let { lp ->
+                // Preserve exact light name (never trim trailing spaces)
+                val name = if (lp.has("name") && !lp.isNull("name")) lp.opt("name") as? String else null
+                if (!name.isNullOrBlank()) {
+                    val en = if (lp.has("enabled") && !lp.isNull("enabled")) lp.opt("enabled") as? Boolean else null
+                    val g = if (lp.has("gain") && !lp.isNull("gain")) {
+                        (lp.opt("gain") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.toFloat()
+                    } else null
+                    prefs.lights = LightControl.mergeLightPatch(prefs.lights, name, en, g)
+                }
+            }
+            j.optJSONObject("lights")?.let { prefs.lights = LightControl.sanitizeLightsJson(it) }
+            prefs.activePreset = Presets.resolveActivePreset(prefs)
             JSONObject().put("ok", true)
+        }
+
+        "/api/preset/apply" -> {
+            val id = r.json().opt("id") as? String
+            val preset = Presets.find(id, prefs.customPresets) ?: throw IllegalArgumentException("preset not found")
+            Presets.apply(preset, prefs)
+            JSONObject().put("ok", true).put("activePreset", preset.id)
+        }
+
+        "/api/preset/save" -> {
+            val name = r.json().opt("name") as? String
+            val created = Presets.saveCustom(name, prefs)
+            JSONObject()
+                .put("ok", true)
+                .put("activePreset", created.id)
+                .put("preset", JSONObject().put("id", created.id).put("nameFr", created.nameFr).put("nameEn", created.nameEn))
+                .put("presets", Presets.toJsonArray(prefs.customPresets))
+        }
+
+        "/api/preset/delete" -> {
+            val id = r.json().opt("id") as? String
+            val removed = Presets.deleteCustom(id, prefs)
+            JSONObject()
+                .put("ok", removed)
+                .put("activePreset", Presets.resolveActivePreset(prefs) ?: JSONObject.NULL)
+                .put("presets", Presets.toJsonArray(prefs.customPresets))
+        }
+
+        "/api/config/export" -> {
+            JSONObject().put("ok", true).put("config", ConfigCodec.exportJson(prefs))
+        }
+
+        "/api/config/import" -> {
+            val j = r.json()
+            val res = when {
+                j.optJSONObject("config") != null -> ConfigCodec.importJson(j.getJSONObject("config"), prefs)
+                j.has("raw") && !j.isNull("raw") -> ConfigCodec.importJson(j.opt("raw") as? String, prefs)
+                else -> ConfigCodec.importJson(j, prefs)
+            }
+            JSONObject().put("ok", true).put("applied", JSONArray(res.appliedKeys))
         }
 
         "/api/reset" -> {
@@ -204,7 +323,8 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
     }
 
     private fun state(): JSONObject {
-        val version = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?"
+        val version = versionProvider()
+        val nightActive = NightSchedule.isActive(nowMinutesProvider(), prefs.nightConfig)
         return JSONObject()
             .put("ok", true)
             .put("version", version)
@@ -222,7 +342,19 @@ class WebConfig(private val ctx: Context, private val prefs: Prefs) {
             .put("gamma", prefs.gamma.toDouble())
             .put("sceneCut", prefs.sceneCut.toDouble())
             .put("spread", prefs.spread.toDouble())
-            .put("fps", prefs.fps)
+            .put("targetFps", prefs.fps)
+            .put("minBrightness", prefs.minBrightness.toDouble())
+            .put("minBrightnessWarm", prefs.minBrightnessWarm)
+            .put("nightEnabled", prefs.nightEnabled)
+            .put("nightStartMin", prefs.nightStartMin)
+            .put("nightEndMin", prefs.nightEndMin)
+            .put("nightStart", NightSchedule.formatTimeMinutes(prefs.nightStartMin))
+            .put("nightEnd", NightSchedule.formatTimeMinutes(prefs.nightEndMin))
+            .put("nightBrightnessScale", prefs.nightBrightnessScale.toDouble())
+            .put("nightWhiteScale", prefs.nightWhiteScale.toDouble())
+            .put("nightActive", nightActive)
+            .put("activePreset", Presets.resolveActivePreset(prefs) ?: JSONObject.NULL)
+            .put("presets", Presets.toJsonArray(prefs.customPresets))
             .put("tvWidthCm", prefs.tvWidthCm)
             .put("stripMode", prefs.stripMode)
             .put("hasGradient", SyncService.hasGradient ?: JSONObject.NULL)

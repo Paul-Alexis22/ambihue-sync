@@ -126,4 +126,151 @@ class SmootherTest {
         val slowVal = sSlow.step(mapOf(0 to floatArrayOf(0.8f, 0.8f, 0.8f)), tauMs = 1000, brightness = 1f, saturation = 1f, sceneCut = 0.9f).getValue(0)[0]
         assertTrue("scene cut ($fastVal) should converge faster than normal fade ($slowVal)", fastVal > slowVal)
     }
+
+    @Test
+    fun deterministicClockComputesExactExponentialStep() {
+        var nowNs = 0L
+        val s = Smoother { nowNs }
+        val init = s.step(mapOf(0 to floatArrayOf(0f, 0f, 0f)), tauMs = 200, brightness = 1f, saturation = 1f)
+        assertEquals(0f, init.getValue(0)[0], eps)
+
+        // Advance exactly 1 time constant (200 ms): output should move (1 - 1/e) ≈ 0.63212 toward 1.0
+        nowNs = 200_000_000L
+        val step1 = s.step(mapOf(0 to floatArrayOf(1f, 1f, 1f)), tauMs = 200, brightness = 1f, saturation = 1f, sceneCut = 2f)
+        val expected = (1.0 - Math.exp(-1.0)).toFloat()
+        assertEquals(expected, step1.getValue(0)[0], 1e-3f)
+
+        // Backwards clock jump must be clamped to dt = 0 (no NaN, no overshoot)
+        nowNs = 100_000_000L
+        val stepBack = s.step(mapOf(0 to floatArrayOf(0f, 0f, 0f)), tauMs = 200, brightness = 1f, saturation = 1f, sceneCut = 2f)
+        assertEquals(expected, stepBack.getValue(0)[0], 1e-3f)
+    }
+
+    @Test
+    fun nanInfinityAndShortTargetArraysAreSanitized() {
+        val now = 1_000_000L
+        val s = Smoother { now }
+        val out = s.step(
+            target = mapOf(
+                0 to floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY),
+                1 to floatArrayOf(0.5f),
+                2 to floatArrayOf(),
+            ),
+            tauMs = -50,
+            brightness = Float.NaN,
+            saturation = Float.POSITIVE_INFINITY,
+            sceneCut = Float.NaN,
+            gamma = Float.NEGATIVE_INFINITY,
+            whiteBrightness = Float.NaN,
+            minBrightness = Float.NaN,
+        )
+        for (id in 0..2) {
+            val c = out.getValue(id)
+            assertEquals(3, c.size)
+            for (v in c) {
+                assertTrue("id=$id value must be finite: $v", v.isFinite())
+                assertTrue("id=$id value must be in 0..1: $v", v in 0f..1f)
+            }
+        }
+        assertEquals(0.5f, out.getValue(1)[0], eps)
+        assertEquals(0f, out.getValue(1)[1], eps)
+        assertEquals(0f, out.getValue(1)[2], eps)
+    }
+
+    @Test
+    fun oledFloorZeroIsExactNoOp() {
+        val s = Smoother { 0L }
+        val out = s.step(
+            target = mapOf(0 to floatArrayOf(0f, 0f, 0f)),
+            tauMs = 0,
+            brightness = 1f,
+            saturation = 1f,
+            minBrightness = 0f,
+            minBrightnessWarm = true,
+        )
+        val c = out.getValue(0)
+        assertEquals(0f, c[0], eps)
+        assertEquals(0f, c[1], eps)
+        assertEquals(0f, c[2], eps)
+    }
+
+    @Test
+    fun oledFloorWarmAndNeutralLiftBlackCorrectly() {
+        val s = Smoother { 0L }
+        val warm = s.step(
+            target = mapOf(0 to floatArrayOf(0f, 0f, 0f)),
+            tauMs = 0,
+            brightness = 1f,
+            saturation = 1f,
+            minBrightness = 0.05f,
+            minBrightnessWarm = true,
+        ).getValue(0)
+        assertEquals(0.05f, warm[0], eps)
+        assertEquals(0.05f * 0.72f, warm[1], eps)
+        assertEquals(0.05f * 0.42f, warm[2], eps)
+
+        val neutral = s.step(
+            target = mapOf(0 to floatArrayOf(0f, 0f, 0f)),
+            tauMs = 0,
+            brightness = 1f,
+            saturation = 1f,
+            minBrightness = 0.05f,
+            minBrightnessWarm = false,
+        ).getValue(0)
+        assertEquals(0.05f, neutral[0], eps)
+        assertEquals(0.05f, neutral[1], eps)
+        assertEquals(0.05f, neutral[2], eps)
+    }
+
+    @Test
+    fun oledFloorIsContinuousAtThresholdAndPreservesBrightColours() {
+        val s = Smoother { 0L }
+        val below = s.step(
+            target = mapOf(0 to floatArrayOf(0.0499f, 0f, 0f)),
+            tauMs = 0,
+            brightness = 1f,
+            saturation = 1f,
+            minBrightness = 0.05f,
+            minBrightnessWarm = true,
+        ).getValue(0)
+        val at = s.step(
+            target = mapOf(0 to floatArrayOf(0.05f, 0f, 0f)),
+            tauMs = 0,
+            brightness = 1f,
+            saturation = 1f,
+            minBrightness = 0.05f,
+            minBrightnessWarm = true,
+        ).getValue(0)
+        assertEquals(at[0], below[0], 1e-3f)
+        assertEquals(at[1], below[1], 1e-3f)
+        assertEquals(at[2], below[2], 1e-3f)
+
+        val bright = s.step(
+            target = mapOf(0 to floatArrayOf(0f, 0.2f, 0.9f)),
+            tauMs = 0,
+            brightness = 1f,
+            saturation = 1f,
+            minBrightness = 0.05f,
+            minBrightnessWarm = true,
+        ).getValue(0)
+        assertEquals(0f, bright[0], eps)
+        assertEquals(0.2f, bright[1], eps)
+        assertEquals(0.9f, bright[2], eps)
+    }
+
+    @Test
+    fun oledFloorClampsExtremeValues() {
+        val s = Smoother { 0L }
+        val clamped = s.step(
+            target = mapOf(0 to floatArrayOf(0f, 0f, 0f)),
+            tauMs = 0,
+            brightness = 1f,
+            saturation = 1f,
+            minBrightness = 0.9f,
+            minBrightnessWarm = false,
+        ).getValue(0)
+        assertEquals(0.25f, clamped[0], eps)
+        assertEquals(0.25f, clamped[1], eps)
+        assertEquals(0.25f, clamped[2], eps)
+    }
 }

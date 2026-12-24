@@ -1,0 +1,381 @@
+package io.github.doc_clemens.ambihue
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TuningUnitTest {
+    private val eps = 1e-4f
+    private val trailingLight = "Mur TV amp droite "
+
+    // ---------------------------------------------------------------- PrefClassifier
+    @Test
+    fun prefClassifierSeparatesWakeMapperAndRestartKeys() {
+        assertEquals(PrefImpact.RESTART_SESSION, PrefClassifier.classify(null))
+        assertEquals(PrefImpact.RESTART_SESSION, PrefClassifier.classify("area_id"))
+        assertEquals(PrefImpact.RESTART_SESSION, PrefClassifier.classify("strip_mode"))
+        assertEquals(PrefImpact.RESTART_SESSION, PrefClassifier.classify("bridge_ip"))
+        assertEquals(PrefImpact.REBUILD_MAPPER, PrefClassifier.classify("spread"))
+        assertEquals(PrefImpact.REBUILD_MAPPER, PrefClassifier.classify("tv_width_cm"))
+        assertEquals(PrefImpact.REBUILD_MAPPER, PrefClassifier.classify("flip_right"))
+        assertEquals(PrefImpact.REBUILD_MAPPER, PrefClassifier.classify("flip_bottom"))
+        assertEquals(PrefImpact.REBUILD_MAPPER, PrefClassifier.classify("lights"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("brightness"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("white_brightness"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("gamma"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("fps"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("min_brightness"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("night_enabled"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("active_preset"))
+        assertEquals(PrefImpact.NONE, PrefClassifier.classify("unknown_key"))
+    }
+
+    // ---------------------------------------------------------------- NightSchedule
+    @Test
+    fun nightScheduleHandlesOvernightAndSameDayWindowsAndEdgeCases() {
+        val overnight = NightConfig(enabled = true, startMin = 22 * 60 + 30, endMin = 7 * 60, brightnessScale = 0.6f, whiteScale = 0.5f)
+        assertFalse(NightSchedule.isActive(22 * 60 + 29, overnight))
+        assertTrue(NightSchedule.isActive(22 * 60 + 30, overnight))
+        assertTrue(NightSchedule.isActive(0, overnight))
+        assertTrue(NightSchedule.isActive(6 * 60 + 59, overnight))
+        assertFalse(NightSchedule.isActive(7 * 60, overnight))
+        assertEquals(0.6f to 0.5f, NightSchedule.effectiveMultipliers(23 * 60, overnight))
+        assertEquals(1f to 1f, NightSchedule.effectiveMultipliers(12 * 60, overnight))
+
+        val sameDay = NightConfig(enabled = true, startMin = 13 * 60, endMin = 15 * 60, brightnessScale = 0.5f, whiteScale = 0.25f)
+        assertFalse(NightSchedule.isActive(12 * 60 + 59, sameDay))
+        assertTrue(NightSchedule.isActive(13 * 60, sameDay))
+        assertFalse(NightSchedule.isActive(15 * 60, sameDay))
+
+        // Empty window (start == end) must never dim 24/7
+        val empty = NightConfig(enabled = true, startMin = 22 * 60, endMin = 22 * 60)
+        assertFalse(NightSchedule.isActive(22 * 60, empty))
+        assertFalse(NightSchedule.isActive(3 * 60, empty))
+
+        // Disabled schedule ignores matching time
+        assertFalse(NightSchedule.isActive(23 * 60, overnight.copy(enabled = false)))
+        assertEquals(1f to 1f, NightSchedule.effectiveMultipliers(23 * 60, overnight.copy(enabled = false)))
+
+        // NaN multipliers fall back safely
+        val nanCfg = overnight.copy(brightnessScale = Float.NaN, whiteScale = Float.POSITIVE_INFINITY)
+        assertEquals(1f to 1f, NightSchedule.effectiveMultipliers(23 * 60, nanCfg))
+
+        // Out-of-bounds clamping
+        assertEquals(0.1f to 0f, NightSchedule.effectiveMultipliers(23 * 60, overnight.copy(brightnessScale = 0f, whiteScale = -1f)))
+    }
+
+    @Test
+    fun nightScheduleParsesAndFormatsTimesStrictly() {
+        assertEquals(22 * 60 + 30, NightSchedule.parseTimeMinutes("22:30"))
+        assertEquals(7 * 60 + 5, NightSchedule.parseTimeMinutes(" 7:05 "))
+        assertEquals(0, NightSchedule.parseTimeMinutes("00:00"))
+        assertEquals(1439, NightSchedule.parseTimeMinutes("23:59"))
+        assertNull(NightSchedule.parseTimeMinutes(null))
+        assertNull(NightSchedule.parseTimeMinutes(""))
+        assertNull(NightSchedule.parseTimeMinutes("24:00"))
+        assertNull(NightSchedule.parseTimeMinutes("12:60"))
+        assertNull(NightSchedule.parseTimeMinutes("abc"))
+        assertNull(NightSchedule.parseTimeMinutes("12:3"))
+
+        assertEquals("00:00", NightSchedule.formatTimeMinutes(-50))
+        assertEquals("07:05", NightSchedule.formatTimeMinutes(7 * 60 + 5))
+        assertEquals("22:30", NightSchedule.formatTimeMinutes(22 * 60 + 30))
+        assertEquals("23:59", NightSchedule.formatTimeMinutes(9999))
+    }
+
+    // ---------------------------------------------------------------- LightControl
+    @Test
+    fun lightControlPreservesTrailingSpaceAndStripGeometry() {
+        val initial = JSONObject().put(
+            trailingLight,
+            JSONObject().put("lengthCm", 200).put("fade", true).put("reverse", true).put("v", -1.15)
+        )
+        val merged = LightControl.mergeLightPatch(initial, trailingLight, enabled = false, gain = 0.75f)
+        val entry = merged.getJSONObject(trailingLight)
+        assertFalse(merged.has(trailingLight.trim()))
+        assertEquals(200, entry.getInt("lengthCm"))
+        assertTrue(entry.getBoolean("fade"))
+        assertTrue(entry.getBoolean("reverse"))
+        assertEquals(-1.15, entry.getDouble("v"), 1e-4)
+        assertFalse(entry.getBoolean("enabled"))
+        assertEquals(0.75, entry.getDouble("gain"), 1e-4)
+
+        // Blank name is ignored safely
+        val unchanged = LightControl.mergeLightPatch(merged, "   ", enabled = false, gain = 0.2f)
+        assertEquals(1, unchanged.length())
+    }
+
+    @Test
+    fun lightControlFastPathAndOverridesAndSanitization() {
+        val channels = mapOf(0 to floatArrayOf(0.8f, 0.4f, 0.2f), 1 to floatArrayOf(0.6f, 0.6f, 0.6f))
+        val names = mapOf(0 to trailingLight, 1 to "Mur gauche Amp Gauche")
+
+        // No overrides -> exact same map reference (zero allocation fast path)
+        assertSame(channels, LightControl.applyToChannels(channels, names, JSONObject()))
+        assertSame(channels, LightControl.applyToChannels(channels, names, null))
+
+        // Corrupt JSON entries ignored cleanly
+        val cfg = JSONObject()
+            .put("badString", "oops")
+            .put("badNull", JSONObject.NULL)
+            .put(trailingLight, JSONObject().put("enabled", false).put("gain", 0.9))
+            .put("Mur gauche Amp Gauche", JSONObject().put("gain", 0.5))
+        val out = LightControl.applyToChannels(channels, names, cfg)
+        assertEquals(0f, out.getValue(0)[0], eps)
+        assertEquals(0f, out.getValue(0)[1], eps)
+        assertEquals(0f, out.getValue(0)[2], eps)
+        assertEquals(0.3f, out.getValue(1)[0], eps)
+        assertEquals(0.3f, out.getValue(1)[1], eps)
+        assertEquals(0.3f, out.getValue(1)[2], eps)
+
+        // Gradient helper
+        val pts = listOf(floatArrayOf(0.8f, 0.4f, 0.2f), floatArrayOf(1f, 1f, 1f))
+        val (enOff, ptsOff) = LightControl.applyToGradientLight(trailingLight, pts, cfg)
+        assertFalse(enOff)
+        assertEquals(0f, ptsOff[0][0], eps)
+        val (enGain, ptsGain) = LightControl.applyToGradientLight("Mur gauche Amp Gauche", pts, cfg)
+        assertTrue(enGain)
+        assertEquals(0.4f, ptsGain[0][0], eps)
+        assertEquals(0.5f, ptsGain[1][2], eps)
+
+        // Sanitization clamps gain, keeps trailing spaces, drops invalid types & enforces MAX_LIGHTS
+        val dirty = JSONObject()
+            .put(trailingLight, JSONObject().put("gain", 99.0).put("enabled", "yes").put("lengthCm", 200))
+            .put("   ", JSONObject().put("gain", 0.5))
+            .put("notObj", 42)
+        val sanitized = LightControl.sanitizeLightsJson(dirty)
+        assertEquals(1, sanitized.length())
+        assertTrue(sanitized.has(trailingLight))
+        assertEquals(1.5, sanitized.getJSONObject(trailingLight).getDouble("gain"), 1e-4)
+        assertFalse(sanitized.getJSONObject(trailingLight).has("enabled"))
+        assertEquals(200.0, sanitized.getJSONObject(trailingLight).getDouble("lengthCm"), 1e-4)
+
+        val tooMany = JSONObject()
+        for (i in 0 until 80) tooMany.put("L$i", JSONObject().put("gain", 0.8))
+        assertEquals(LightControl.MAX_LIGHTS, LightControl.sanitizeLightsJson(tooMany).length())
+    }
+
+    // ---------------------------------------------------------------- Presets
+    @Test
+    fun presetsApplySaveOverwriteDeleteAndDivergence() {
+        val sp = InMemorySharedPreferences()
+        val prefs = Prefs(sp)
+        prefs.bridgeIp = "192.168.1.187"
+        prefs.mode = "always"
+        prefs.nightEnabled = true
+        prefs.lights = JSONObject().put(trailingLight, JSONObject().put("gain", 0.7))
+
+        val cinema = Presets.find("cinema", prefs.customPresets)!!
+        Presets.apply(cinema, prefs)
+        assertEquals("cinema", Presets.resolveActivePreset(prefs))
+        assertEquals(1.35f, prefs.brightness, eps)
+        assertEquals(0.30f, prefs.whiteBrightness, eps)
+        assertEquals(0.02f, prefs.minBrightness, eps)
+        // Must never alter pairing, mode, night or lights
+        assertEquals("192.168.1.187", prefs.bridgeIp)
+        assertEquals("always", prefs.mode)
+        assertTrue(prefs.nightEnabled)
+        assertEquals(0.7, prefs.lights.getJSONObject(trailingLight).getDouble("gain"), 1e-4)
+
+        // Modifying a slider clears activePreset
+        prefs.brightness = 1.1f
+        assertNull(Presets.resolveActivePreset(prefs))
+
+        // Save custom preset with French accents
+        val saved = Presets.saveCustom("Soirée Écran", prefs)
+        assertEquals("u_soiree_ecran", saved.id)
+        assertEquals("u_soiree_ecran", Presets.resolveActivePreset(prefs))
+
+        // Blank name rejected
+        var threwBlank = false
+        try { Presets.saveCustom("   ", prefs) } catch (_: IllegalArgumentException) { threwBlank = true }
+        assertTrue(threwBlank)
+
+        // Overwriting same custom ID succeeds
+        prefs.gamma = 2.2f
+        val overwritten = Presets.saveCustom("Soirée Écran", prefs)
+        assertEquals(saved.id, overwritten.id)
+        assertEquals(2.2f, overwritten.gamma, eps)
+
+        // Deleting builtin rejected
+        var threwBuiltin = false
+        try { Presets.deleteCustom("cinema", prefs) } catch (_: IllegalArgumentException) { threwBuiltin = true }
+        assertTrue(threwBuiltin)
+
+        // Delete missing returns false
+        assertFalse(Presets.deleteCustom("u_missing", prefs))
+
+        // Delete custom succeeds and clears activePreset
+        assertTrue(Presets.deleteCustom(saved.id, prefs))
+        assertNull(Presets.resolveActivePreset(prefs))
+        assertNull(Presets.find(saved.id, prefs.customPresets))
+
+        // Cap at MAX_CUSTOM_PRESETS
+        for (i in 1..Presets.MAX_CUSTOM_PRESETS) {
+            Presets.saveCustom("P$i", prefs)
+        }
+        var threwMax = false
+        try { Presets.saveCustom("Overflow", prefs) } catch (_: IllegalStateException) { threwMax = true }
+        assertTrue(threwMax)
+    }
+
+    // ---------------------------------------------------------------- ConfigCodec
+    @Test
+    fun configCodecExportExcludesSecretsAndRoundTrips() {
+        val src = Prefs(InMemorySharedPreferences()).apply {
+            tvHost = "192.168.1.25"
+            tvUser = "secret-tv-user"
+            tvPass = "secret-tv-pass"
+            bridgeIp = "192.168.1.187"
+            appKey = "secret-app-key"
+            clientKey = "secret-client-key"
+            areaId = "area-123"
+            areaName = "Coin télé"
+            mode = "always"
+            stripMode = "precise"
+            brightness = 1.35f
+            whiteBrightness = 0.30f
+            saturation = 1.35f
+            gamma = 1.6f
+            smoothingMs = 250
+            sceneCut = 0.55f
+            spread = 0.45f
+            fps = 20
+            minBrightness = 0.03f
+            minBrightnessWarm = false
+            nightEnabled = true
+            nightStartMin = 23 * 60 + 15
+            nightEndMin = 6 * 60 + 45
+            nightBrightnessScale = 0.55f
+            nightWhiteScale = 0.40f
+            flipRight = true
+            flipBottom = true
+            tvWidthCm = 144
+            lights = JSONObject().put(trailingLight, JSONObject().put("gain", 0.65).put("enabled", true))
+        }
+        Presets.saveCustom("Film", src)
+
+        val exported = ConfigCodec.exportJson(src)
+        val raw = exported.toString()
+        for (forbidden in listOf("tvUser", "tvPass", "appKey", "clientKey", "webToken", "bridgeIp", "tvHost", "areaId", "areaName", "secret-tv-user", "secret-app-key", "secret-client-key")) {
+            assertFalse("export must not leak $forbidden", raw.contains(forbidden))
+        }
+
+        val dst = Prefs(InMemorySharedPreferences()).apply {
+            tvUser = "keep-me"
+            appKey = "keep-key"
+        }
+        val res = ConfigCodec.importJson(raw, dst)
+        assertTrue(res.appliedKeys.isNotEmpty())
+        assertEquals("keep-me", dst.tvUser)
+        assertEquals("keep-key", dst.appKey)
+        assertEquals("always", dst.mode)
+        assertEquals("precise", dst.stripMode)
+        assertEquals(1.35f, dst.brightness, eps)
+        assertEquals(0.30f, dst.whiteBrightness, eps)
+        assertEquals(20, dst.fps)
+        assertEquals(0.03f, dst.minBrightness, eps)
+        assertFalse(dst.minBrightnessWarm)
+        assertTrue(dst.nightEnabled)
+        assertEquals(23 * 60 + 15, dst.nightStartMin)
+        assertEquals(6 * 60 + 45, dst.nightEndMin)
+        assertEquals(0.55f, dst.nightBrightnessScale, eps)
+        assertEquals(0.40f, dst.nightWhiteScale, eps)
+        assertTrue(dst.flipRight)
+        assertTrue(dst.flipBottom)
+        assertEquals(144, dst.tvWidthCm)
+        assertEquals(0.65, dst.lights.getJSONObject(trailingLight).getDouble("gain"), 1e-4)
+        assertNotNull(Presets.find("u_film", dst.customPresets))
+    }
+
+    @Test
+    fun configCodecSupportsPythonPrototypeAndRejectsBadInputsAtomically() {
+        val prefs = Prefs(InMemorySharedPreferences()).apply {
+            brightness = 1.2f
+            whiteBrightness = 0.4f
+        }
+        val proto = """
+            {
+              "brightness": 1.35,
+              "white_brightness": null,
+              "saturation": 1.4,
+              "gamma": 1.6,
+              "smoothing_ms": 250,
+              "scene_cut": 0.55,
+              "spread": 0.5,
+              "fps": 18,
+              "right_zero_at_bottom": false,
+              "tv_user": "should-be-ignored"
+            }
+        """.trimIndent()
+        val res = ConfigCodec.importJson(proto, prefs)
+        assertTrue(res.appliedKeys.contains("whiteBrightness"))
+        assertEquals(1.35f, prefs.brightness, eps)
+        // white_brightness: null clears override so it follows brightness
+        assertEquals(1.35f, prefs.whiteBrightness, eps)
+        assertEquals(1.4f, prefs.saturation, eps)
+        assertEquals(250, prefs.smoothingMs)
+        assertEquals(18, prefs.fps)
+        assertTrue(prefs.flipRight)
+        assertNull(prefs.tvUser)
+
+        // Malformed / empty / unsupported JSON throws and leaves prefs untouched
+        val before = prefs.brightness
+        for (bad in listOf(null, "", "  ", "[]", "{broken", """{"foo":"bar"}""")) {
+            var threw = false
+            try { ConfigCodec.importJson(bad, prefs) } catch (_: IllegalArgumentException) { threw = true }
+            assertTrue("expected rejection for: $bad", threw)
+            assertEquals(before, prefs.brightness, eps)
+        }
+    }
+
+    // ---------------------------------------------------------------- Prefs & Mapper edge cases
+    @Test
+    fun prefsDefendsAgainstCorruptedNanAndDefaults() {
+        val sp = InMemorySharedPreferences()
+        sp.putRawForTest("brightness", Float.NaN)
+        sp.putRawForTest("min_brightness", Float.POSITIVE_INFINITY)
+        val prefs = Prefs(sp)
+        assertEquals(1f, prefs.brightness, eps)
+        assertEquals(0f, prefs.minBrightness, eps)
+        assertTrue(prefs.minBrightnessWarm)
+        assertFalse(prefs.nightEnabled)
+    }
+
+    @Test
+    fun mapperHandlesFlipsInvalidPositionsZeroWidthAndMissing3SideZones() {
+        val topo4 = JSONObject().put("left", 3).put("top", 8).put("right", 3).put("bottom", 9)
+        val channels = JSONArray()
+            .put(JSONObject().put("channel_id", 0).put("position", JSONObject().put("x", 0.9).put("z", 0.8)))
+            .put(JSONObject().put("channel_id", 1).put("position", JSONObject().put("x", 0.0).put("z", -1.0)))
+            .put(JSONObject().put("channel_id", 2)) // missing position -> skipped safely
+            .put(JSONObject().put("position", JSONObject().put("x", 0.0).put("z", 0.0))) // missing id -> skipped
+
+        val mNormal = Mapper(topo4, channels, mapOf(0 to "R", 1 to "B"), JSONObject(), tvWidthCm = 0, spread = Float.NaN, flipRight = false, flipBottom = false)
+        val mFlipped = Mapper(topo4, channels, mapOf(0 to "R", 1 to "B"), JSONObject(), tvWidthCm = 0, spread = 0.45f, flipRight = true, flipBottom = true)
+        assertEquals(setOf(0, 1), mNormal.channelIds)
+        assertNull(Mapper.stripExtent(JSONObject().put("lengthCm", 200), 0))
+
+        val cols = mapOf(
+            ("right" to 2) to floatArrayOf(1f, 0f, 0f),
+            ("right" to 0) to floatArrayOf(0f, 0f, 1f),
+            ("bottom" to 0) to floatArrayOf(0f, 1f, 0f),
+            ("bottom" to 8) to floatArrayOf(1f, 1f, 0f),
+        )
+        val outN = mNormal.map(cols).getValue(0)
+        val outF = mFlipped.map(cols).getValue(0)
+        assertTrue("right flip should swap top/bottom weights (normal r=${outN[0]}, flipped r=${outF[0]})", outN[0] > outF[0])
+
+        // 3-sided TV missing top & right zones must never crash
+        val topo3 = JSONObject().put("left", 3).put("top", 4).put("right", 3).put("bottom", 0)
+        val m3 = Mapper(topo3, channels, emptyMap(), JSONObject(), tvWidthCm = 122)
+        val out3 = m3.map(mapOf(("left" to 0) to floatArrayOf(0.5f, 0.2f, 0.1f)))
+        assertTrue(out3.getValue(1)[0].isFinite())
+    }
+}

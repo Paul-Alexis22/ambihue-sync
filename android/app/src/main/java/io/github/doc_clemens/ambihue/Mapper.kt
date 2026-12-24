@@ -53,11 +53,18 @@ class Mapper(
         val byLight = HashMap<String, MutableList<Int>>()
         val pos = HashMap<Int, FloatArray>()
         for (i in 0 until channels.length()) {
-            val ch = channels.getJSONObject(i)
-            val id = ch.getInt("channel_id")
-            val p = ch.getJSONObject("position")
-            pos[id] = floatArrayOf(p.getDouble("x").toFloat(), p.getDouble("z").toFloat())
-            samples[id] = listOf(floatArrayOf(pos[id]!![0], pos[id]!![1], 1f))
+            val ch = channels.optJSONObject(i) ?: continue
+            if (!ch.has("channel_id")) continue
+            val id = ch.optInt("channel_id", Int.MIN_VALUE)
+            if (id == Int.MIN_VALUE) continue
+            val p = ch.optJSONObject("position") ?: continue
+            val px = p.optDouble("x", Double.NaN)
+            val pz = p.optDouble("z", Double.NaN)
+            if (!px.isFinite() || !pz.isFinite()) continue
+            val xf = px.toFloat()
+            val zf = pz.toFloat()
+            pos[id] = floatArrayOf(xf, zf)
+            samples[id] = listOf(floatArrayOf(xf, zf, 1f))
             names[id]?.let { byLight.getOrPut(it) { mutableListOf() }.add(id) }
         }
         // strips wider than the TV: spread the channels over the physical strip, picture on the TV-wide middle
@@ -66,8 +73,9 @@ class Mapper(
             val ids = byLight[name]?.sortedBy { pos[it]!![0] }?.let { if (o.optBoolean("reverse")) it.reversed() else it } ?: continue
             val (uL, uR) = stripExtent(o, tvWidthCm) ?: continue
             val fade = o.optBoolean("fade", true)
-            val v = o.optDouble("v", -1.15).toFloat()
+            val v = o.optDouble("v", -1.15).let { if (it.isFinite()) it.toFloat() else -1.15f }
             val n = ids.size
+            if (n == 0) continue
             ids.forEachIndexed { idx, id ->
                 val a0 = uL + (uR - uL) * idx / n
                 val a1 = uL + (uR - uL) * (idx + 1) / n
@@ -77,7 +85,7 @@ class Mapper(
                 }
             }
         }
-        val safeSpread = spread.coerceIn(0.1f, 2f)
+        val safeSpread = if (spread.isFinite()) spread.coerceIn(0.1f, 2f) else 0.45f
         for ((id, ss) in samples) {
             val acc = HashMap<Zone, Float>()
             for (s in ss) {
@@ -101,11 +109,16 @@ class Mapper(
          * or lengthCm for a strip centred under the TV. null = no strip geometry set.
          */
         fun stripExtent(o: JSONObject, tvWidthCm: Int): Pair<Float, Float>? {
+            if (tvWidthCm <= 0) return null
             val half = tvWidthCm / 2f
-            if (o.has("leftCm") && o.has("rightCm"))
-                return -o.getDouble("leftCm").toFloat() / half to o.getDouble("rightCm").toFloat() / half
-            val len = o.optDouble("lengthCm", 0.0).toFloat()
-            if (len <= 0) return null
+            if (o.has("leftCm") && o.has("rightCm") && !o.isNull("leftCm") && !o.isNull("rightCm")) {
+                val l = o.optDouble("leftCm", Double.NaN)
+                val r = o.optDouble("rightCm", Double.NaN)
+                if (!l.isFinite() || !r.isFinite()) return null
+                return -l.toFloat() / half to r.toFloat() / half
+            }
+            val len = o.optDouble("lengthCm", 0.0).takeIf { it.isFinite() }?.toFloat() ?: 0f
+            if (len <= 0f) return null
             if (len <= tvWidthCm) return -1f to 1f   // not wider than the TV: spread over the whole picture
             return -len / 2 / half to len / 2 / half
         }
@@ -175,9 +188,9 @@ class Mapper(
 }
 
 /** Exponential smoothing with faster reaction on scene cuts, plus colour tuning. */
-class Smoother {
+class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
     private val state = HashMap<Int, FloatArray>()
-    private var last = System.nanoTime()
+    private var last = nanoClock()
 
     fun step(
         target: Map<Int, FloatArray>,
@@ -187,20 +200,28 @@ class Smoother {
         sceneCut: Float = 0.35f,
         gamma: Float = 1f,
         whiteBrightness: Float = brightness,
+        minBrightness: Float = 0f,
+        minBrightnessWarm: Boolean = true,
     ): Map<Int, FloatArray> {
-        val now = System.nanoTime()
-        val dt = ((now - last) / 1e9f).coerceIn(0f, 1f)
+        val now = nanoClock()
+        val dt = ((now - last) / 1e9f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
         last = now
-        val safeGamma = gamma.coerceIn(0.5f, 3f)
-        val safeBri = brightness.coerceIn(0f, 2f)
-        val safeWhiteBri = whiteBrightness.coerceIn(0f, 2f)
-        val safeSat = saturation.coerceIn(0f, 2f)
-        val safeCut = sceneCut.coerceIn(0.05f, 2f)
-        val out = HashMap<Int, FloatArray>()
-        for ((id, t) in target) {
+        val safeTauMs = tauMs.coerceAtLeast(0)
+        val safeGamma = if (gamma.isFinite()) gamma.coerceIn(0.5f, 3f) else 1f
+        val safeBri = if (brightness.isFinite()) brightness.coerceIn(0f, 2f) else 1f
+        val safeWhiteBri = if (whiteBrightness.isFinite()) whiteBrightness.coerceIn(0f, 2f) else safeBri
+        val safeSat = if (saturation.isFinite()) saturation.coerceIn(0f, 2f) else 1f
+        val safeCut = if (sceneCut.isFinite()) sceneCut.coerceIn(0.05f, 2f) else 0.35f
+        val safeMinBri = if (minBrightness.isFinite()) minBrightness.coerceIn(0f, 0.25f) else 0f
+        val out = HashMap<Int, FloatArray>(target.size)
+        for ((id, rawT) in target) {
+            val t = FloatArray(3) { i ->
+                val v = rawT.getOrElse(i) { 0f }
+                if (v.isFinite()) v.coerceIn(0f, 1f) else 0f
+            }
             val p = state[id] ?: t.copyOf()
             val jump = (0..2).maxOf { abs(t[it] - p[it]) }
-            val tau = (if (jump > safeCut) tauMs / 4f else tauMs.toFloat()) / 1000f
+            val tau = (if (jump > safeCut) safeTauMs / 4f else safeTauMs.toFloat()) / 1000f
             val k = if (tau > 0f) 1f - exp(-dt / tau) else 1f
             val n = FloatArray(3) { p[it] + (t[it] - p[it]) * k }
             state[id] = n
@@ -217,7 +238,21 @@ class Smoother {
             val lo = min(r, min(g, b))
             val w = if (hi > 0f) lo / hi else 0f
             val gain = safeBri * (1f - w) + safeWhiteBri * w
-            out[id] = floatArrayOf((r * gain).coerceIn(0f, 1f), (g * gain).coerceIn(0f, 1f), (b * gain).coerceIn(0f, 1f))
+            var outR = (r * gain).coerceIn(0f, 1f)
+            var outG = (g * gain).coerceIn(0f, 1f)
+            var outB = (b * gain).coerceIn(0f, 1f)
+            if (safeMinBri > 0f) {
+                val peak = max(outR, max(outG, outB))
+                if (peak < safeMinBri) {
+                    val add = safeMinBri - peak
+                    val tG = if (minBrightnessWarm) 0.72f else 1f
+                    val tB = if (minBrightnessWarm) 0.42f else 1f
+                    outR = (outR + add).coerceIn(0f, 1f)
+                    outG = (outG + add * tG).coerceIn(0f, 1f)
+                    outB = (outB + add * tB).coerceIn(0f, 1f)
+                }
+            }
+            out[id] = floatArrayOf(outR, outG, outB)
         }
         return out
     }

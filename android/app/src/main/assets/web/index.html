@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -14,7 +14,8 @@
   --bg:#000;--card:#1c1c1e;--text:#f5f5f7;--muted:#98989d;--line:#2c2c2e;--accent:#0a84ff;--accent2:#7d7aff;--field:#2c2c2e;--shadow:none;
 }}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-button,input,select{font-family:inherit}
+button,input,select,textarea{font-family:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .btn{min-height:54px}
 html,body{margin:0;background:var(--bg);color:var(--text);font:17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 main{max-width:520px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 20px) 20px calc(env(safe-area-inset-bottom) + 32px)}
@@ -32,25 +33,37 @@ p{margin:0 0 14px;color:var(--muted)}
 .btn.ghost{background:transparent;color:var(--accent)}
 .btn.soft{background:var(--field);color:var(--text)}
 .btn.danger{background:transparent;color:var(--err)}
+.btn.sm{width:auto;margin:0;min-height:40px;padding:8px 13px;font-size:15px;border-radius:11px}
+.btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.btn-row .btn{flex:1;min-width:92px;margin-top:0;min-height:44px;padding:10px 12px;font-size:15px}
 .row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
 .row .grow{flex:1;min-width:0}
 .row small{display:block;color:var(--muted);font-size:14px}
-input[type=number],input[type=text],input[type=tel],select{font:inherit;font-size:17px;padding:11px 12px;border-radius:11px;border:0;background:var(--field);color:var(--text);width:100%}
+input[type=number],input[type=text],input[type=tel],input[type=time],select,textarea{font:inherit;font-size:16px;padding:11px 12px;border-radius:11px;border:0;background:var(--field);color:var(--text);width:100%}
+input[type=time]{width:auto;min-width:112px}
+textarea.json-box{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.45;min-height:140px;resize:vertical}
 input.short{width:96px;text-align:right}
 input.pin:focus{outline:2px solid var(--accent)}
-input{outline:none}
 input.pin{font-size:34px;letter-spacing:.35em;text-align:center;font-weight:600;padding:16px}
-input[type=range]{width:100%;accent-color:var(--accent)}
-.switch{position:relative;width:51px;height:31px;flex:none}
-.switch input{opacity:0;width:0;height:0}
-.switch span{position:absolute;inset:0;background:var(--line);border-radius:31px;transition:.25s}
+input[type=range]{width:100%;accent-color:var(--accent);margin-top:6px}
+.switch{position:relative;width:51px;height:31px;flex:none;display:inline-block}
+.switch input{opacity:0;width:100%;height:100%;margin:0;position:absolute;inset:0;cursor:pointer;z-index:2}
+.switch span{position:absolute;inset:0;background:var(--line);border-radius:31px;transition:.25s;pointer-events:none}
 .switch span:before{content:"";position:absolute;width:27px;height:27px;left:2px;top:2px;background:#fff;border-radius:50%;transition:.25s;box-shadow:0 2px 4px rgba(0,0,0,.2)}
 .switch input:checked+span{background:var(--ok)}
 .switch input:checked+span:before{transform:translateX(20px)}
+.switch input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
 .seg{display:flex;background:var(--field);border-radius:11px;padding:3px}
 .seg button{flex:1;border:0;background:transparent;color:var(--text);font-family:inherit;font-weight:500;font-size:16px;line-height:1.2;padding:9px 4px;border-radius:9px;cursor:pointer}
 .seg button.on{background:var(--card);box-shadow:0 1px 3px rgba(0,0,0,.15);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip-wrap{display:inline-flex;align-items:stretch;border-radius:12px;background:var(--field);overflow:hidden}
+.chip-wrap.on{background:var(--accent)}
+.chip{border:0;background:transparent;color:var(--text);font-weight:500;font-size:15px;padding:9px 13px;min-height:40px;cursor:pointer}
+.chip-wrap.on .chip{color:#fff;font-weight:600}
+.chip-del{border:0;background:transparent;color:var(--muted);font-size:17px;line-height:1;padding:0 10px 0 4px;min-width:30px;cursor:pointer}
+.chip-wrap.on .chip-del{color:rgba(255,255,255,.85)}
 .choice{display:flex;align-items:center;gap:14px;width:100%;text-align:left;border:2px solid transparent;background:var(--card);border-radius:16px;padding:16px;margin:10px 0;box-shadow:var(--shadow);font:inherit;color:inherit;cursor:pointer}
 .choice.on{border-color:var(--accent)}
 .choice .dot{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);flex:none}
@@ -78,19 +91,19 @@ summary{padding:14px 0;font-weight:600;cursor:pointer;list-style:none}
 summary::-webkit-details-marker{display:none}
 summary:after{content:"›";float:right;color:var(--muted);transition:transform .2s}
 details[open] summary:after{transform:rotate(90deg)}
+details .det-body{padding-bottom:14px}
 .muted{color:var(--muted)}
 .center{text-align:center}
 .tag{display:inline-block;font-size:13px;color:var(--muted);background:var(--field);border-radius:8px;padding:2px 8px;margin:4px 4px 0 0}
-.dual{position:relative;height:36px;margin:4px 0}
-.dual input[type=range]{position:absolute;left:0;right:0;top:6px;width:100%;margin:0;pointer-events:none;background:none;-webkit-appearance:none;appearance:none;height:24px}
-.dual input[type=range]::-webkit-slider-thumb{pointer-events:auto;-webkit-appearance:none;width:28px;height:28px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);border:0;cursor:grab}
-.dual input[type=range]::-moz-range-thumb{pointer-events:auto;width:28px;height:28px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);border:0}
-.dual input[type=range]::-webkit-slider-runnable-track{background:none}
-.dual .track{position:absolute;left:14px;right:14px;top:16px;height:4px;border-radius:2px;background:var(--line)}
-.dual .fill{position:absolute;top:16px;height:4px;border-radius:2px;background:var(--accent)}
-.kv{display:flex;justify-content:space-between;font-size:15px;padding:4px 0}
-.kv b{font-variant-numeric:tabular-nums}
-.mini{width:auto;margin:0;padding:8px 14px;font-size:15px}
+.tag.ok{color:#fff;background:var(--ok)}
+.fb{font-size:14px;min-height:1.2em;margin-top:8px;color:var(--muted)}
+.fb.ok{color:var(--ok)}
+.fb.err{color:var(--err)}
+.field-lbl{display:block;font-size:14px;color:var(--muted);margin-bottom:4px}
+.save-row{display:flex;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);align-items:center}
+.save-row input{flex:1;min-width:0}
+.time-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.time-pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 footer{margin-top:28px;text-align:center;font-size:13px;color:var(--muted)}
 </style>
 </head>
@@ -99,6 +112,7 @@ footer{margin-top:28px;text-align:center;font-size:13px;color:var(--muted)}
 <script>
 (() => {
 const fr = (navigator.language || "en").toLowerCase().startsWith("fr");
+document.documentElement.lang = fr ? "fr" : "en";
 const T = (f, e) => fr ? f : e;
 const $app = document.getElementById("app");
 const q = new URLSearchParams(location.search);
@@ -107,6 +121,7 @@ const token = localStorage.getItem("ambihue-token");
 let S = {};               // state from the TV
 let step = null;          // current wizard step or "settings"
 let timers = [];
+let lightNames = [];      // verbatim light names indexed by integer (preserves trailing spaces)
 
 const STEPS = ["welcome", "bridge", "area", "tv", "lights", "test"];
 
@@ -124,6 +139,38 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 function clearTimers() { timers.forEach(clearInterval); timers = []; }
 function render(html) { clearTimers(); $app.innerHTML = `<div class="screen">${html}</div>`; window.scrollTo(0, 0); }
 function on(id, ev, fn) { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); }
+function setFeedback(id, msg, kind = "") {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.className = "fb" + (kind ? " " + kind : "");
+  el.textContent = msg;
+}
+function legacyCopy(text) {
+  const previousFocus = document.activeElement;
+  const field = Object.assign(document.createElement("textarea"), { value: text });
+  field.setAttribute("readonly", "");
+  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    previousFocus?.focus?.({ preventScroll: true });
+  }
+}
+async function copyText(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  return legacyCopy(text);
+}
 function progress(name) {
   const i = STEPS.indexOf(name);
   return `<div class="progress">${STEPS.map((_, k) => `<i class="${k <= i ? "on" : ""}"></i>`).join("")}</div>`;
@@ -161,6 +208,130 @@ const faq = () => `
 <p>${T("Positionnez les lumières plus précisément dans l'application Hue (Espaces de divertissement → placer les lumières). La longueur d'un bandeau Hue Gradient est détectée automatiquement et centrée sous la TV.",
        "Place the lights more precisely in the Hue app (entertainment area → position lights). The app detects the length of a Hue gradient light strip by itself and centres it under the TV.")}</p></details>`;
 
+function presetChipsHtml() {
+  const list = Array.isArray(S.presets) ? S.presets : [];
+  if (!list.length) return `<span class="muted" style="font-size:14px">${T("Aucun profil disponible.", "No presets available.")}</span>`;
+  return list.map(p => {
+    const active = S.activePreset === p.id;
+    const label = esc(fr ? (p.nameFr || p.nameEn || p.id) : (p.nameEn || p.nameFr || p.id));
+    const del = p.builtin ? "" : `<button type="button" class="chip-del" data-del="${esc(p.id)}" aria-label="${T("Supprimer", "Delete")} ${label}">×</button>`;
+    return `<span class="chip-wrap ${active ? "on" : ""}"><button type="button" class="chip" data-preset="${esc(p.id)}" aria-pressed="${active ? "true" : "false"}">${label}</button>${del}</span>`;
+  }).join("");
+}
+
+function renderLightsPanel(names) {
+  const box = document.getElementById("lights-list");
+  if (!box) return;
+  lightNames = Array.isArray(names) ? names.slice() : [];
+  if (!lightNames.length) {
+    box.innerHTML = `<p style="font-size:14px;margin:4px 0 0">${T("Aucune lampe détectée pour l'instant. Lancez une synchronisation ou vérifiez l'espace de divertissement.", "No lights detected yet. Start syncing once or check your entertainment area.")}</p>`;
+    return;
+  }
+  const cfg = S.lights && typeof S.lights === "object" ? S.lights : {};
+  box.innerHTML = lightNames.map((name, idx) => {
+    const o = cfg[name] && typeof cfg[name] === "object" ? cfg[name] : {};
+    const enabled = o.enabled !== false;
+    const gainPct = Math.round((typeof o.gain === "number" && isFinite(o.gain) ? o.gain : 1) * 100);
+    const displayName = esc(name);
+    return `<div class="row" style="display:block">
+      <div style="display:flex;align-items:center;gap:12px">
+        <label class="grow" for="lg-en-${idx}">${displayName}</label>
+        <span class="muted" id="lg-v-${idx}" style="font-variant-numeric:tabular-nums">${enabled ? gainPct + " %" : T("Off", "Off")}</span>
+        <label class="switch"><input id="lg-en-${idx}" type="checkbox" ${enabled ? "checked" : ""} aria-label="${T("Activer", "Enable")} ${displayName}"><span></span></label>
+      </div>
+      <input type="range" id="lg-g-${idx}" min="0" max="150" step="5" value="${gainPct}" ${enabled ? "" : "disabled"} aria-label="${T("Gain pour", "Gain for")} ${displayName}">
+    </div>`;
+  }).join("");
+
+  const gainTimers = {};
+  lightNames.forEach((name, idx) => {
+    const chk = document.getElementById("lg-en-" + idx);
+    const rng = document.getElementById("lg-g-" + idx);
+    const lbl = document.getElementById("lg-v-" + idx);
+    if (chk) chk.onchange = async () => {
+      const en = chk.checked;
+      if (rng) rng.disabled = !en;
+      if (lbl) lbl.textContent = en ? (rng ? rng.value + " %" : "100 %") : T("Off", "Off");
+      await api("settings", { light: { name, enabled: en } }).catch(() => {});
+      await refresh().catch(() => {});
+    };
+    if (rng) rng.oninput = () => {
+      const g = Number(rng.value) / 100;
+      if (lbl && (!chk || chk.checked)) lbl.textContent = rng.value + " %";
+      clearTimeout(gainTimers[idx]);
+      gainTimers[idx] = setTimeout(async () => {
+        await api("settings", { light: { name, gain: g } }).catch(() => {});
+        await refresh().catch(() => {});
+      }, 220);
+    };
+  });
+}
+
+function updateNightBadge() {
+  const el = document.getElementById("night-badge");
+  if (!el) return;
+  if (S.nightActive) {
+    el.className = "tag ok";
+    el.textContent = T("Actif maintenant", "Active now");
+  } else if (S.nightEnabled) {
+    el.className = "tag";
+    el.textContent = T("Programmé", "Scheduled");
+  } else {
+    el.className = "tag";
+    el.textContent = T("Inactif", "Off");
+  }
+}
+
+function syncTuningControlsFromState() {
+  Object.keys(SLIDERS).forEach(key => {
+    const c = SLIDERS[key];
+    const el = document.getElementById(key);
+    const lbl = document.getElementById(key + "-v");
+    const raw = S[key];
+    if (!el || !lbl || raw === undefined || raw === null) return;
+    const uiVal = c.scale === 1 ? Number(raw) : Math.round(Number(raw) * c.scale);
+    el.value = uiVal;
+    lbl.textContent = c.fmt(uiVal);
+  });
+  const warm = document.getElementById("minBrightnessWarm");
+  if (warm) warm.checked = S.minBrightnessWarm !== false;
+  const nEn = document.getElementById("nightEnabled");
+  if (nEn) nEn.checked = !!S.nightEnabled;
+  const nStart = document.getElementById("nightStart");
+  if (nStart && S.nightStart) nStart.value = S.nightStart;
+  const nEnd = document.getElementById("nightEnd");
+  if (nEnd && S.nightEnd) nEnd.value = S.nightEnd;
+  updateNightBadge();
+  const chips = document.getElementById("preset-chips");
+  if (chips) {
+    chips.innerHTML = presetChipsHtml();
+    bindPresetChips();
+  }
+}
+
+function bindPresetChips() {
+  document.querySelectorAll("#preset-chips button[data-preset]").forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.preset;
+      const r = await api("preset/apply", { id }).catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("preset-fb", T("Impossible d'appliquer ce profil.", "Could not apply preset."), "err");
+      await refresh().catch(() => {});
+      syncTuningControlsFromState();
+      setFeedback("preset-fb", T("Profil appliqué.", "Preset applied."), "ok");
+    };
+  });
+  document.querySelectorAll("#preset-chips button[data-del]").forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.del;
+      const r = await api("preset/delete", { id }).catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("preset-fb", T("Suppression impossible.", "Could not delete preset."), "err");
+      await refresh().catch(() => {});
+      syncTuningControlsFromState();
+      setFeedback("preset-fb", T("Profil supprimé.", "Preset deleted."), "ok");
+    };
+  });
+}
+
 /* ---------- screens ---------- */
 const screens = {
   welcome() {
@@ -177,7 +348,7 @@ const screens = {
     </ol></div>
     <p class="muted" style="font-size:15px">${T("Environ 3 minutes. Vous aurez besoin d'accéder au pont Hue et à la télécommande.",
       "Takes about 3 minutes. You’ll need access to the Hue Bridge and the remote.")}</p>
-    <button class="btn" id="next">${T("Commencer", "Get started")}</button>`);
+    <button type="button" class="btn" id="next">${T("Commencer", "Get started")}</button>`);
     on("next", "click", () => go(S.huePaired ? "area" : "bridge"));
   },
 
@@ -192,8 +363,8 @@ const screens = {
     if (!r.ip) {
       msg.textContent = T("Aucun pont trouvé. Saisissez son adresse IP (app Hue → Paramètres → Ponts Hue).",
                           "No bridge found. Enter its IP address (Hue app → Settings → Bridges).");
-      body.innerHTML = `<div class="card"><input id="ip" type="text" inputmode="decimal" placeholder="192.168.1.20"></div>
-        <button class="btn" id="use">${T("Continuer", "Continue")}</button>`;
+      body.innerHTML = `<div class="card"><label class="field-lbl" for="ip">${T("Adresse IP du pont", "Bridge IP address")}</label><input id="ip" type="text" inputmode="decimal" placeholder="192.168.1.20" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
+        <button type="button" class="btn" id="use">${T("Continuer", "Continue")}</button>`;
       on("use", "click", () => link(document.getElementById("ip").value.trim()));
       return;
     }
@@ -213,7 +384,7 @@ const screens = {
         document.getElementById("cd") && (document.getElementById("cd").textContent = T(`En attente de l'appui … ${left}s`, `Waiting for the button … ${left}s`));
         if (left-- <= 0) {
           clearTimers();
-          body.innerHTML += `<button class="btn" id="again">${T("Réessayer", "Try again")}</button>`;
+          body.innerHTML += `<button type="button" class="btn" id="again">${T("Réessayer", "Try again")}</button>`;
           on("again", "click", () => link(ip));
           return;
         }
@@ -235,8 +406,8 @@ const screens = {
            "Choose the area with the lights around your TV. You create it in the Hue app.")}</p>
     <div id="list"><p><span class="spinner"></span></p></div>
     <details id="howto"><summary>${T("Comment créer un espace", "How to create an area")}</summary>${guide()}</details>
-    <button class="btn soft" id="reload">${T("Actualiser", "Refresh")}</button>
-    <button class="btn" id="next" disabled>${T("Continuer", "Continue")}</button>`);
+    <button type="button" class="btn soft" id="reload">${T("Actualiser", "Refresh")}</button>
+    <button type="button" class="btn" id="next" disabled>${T("Continuer", "Continue")}</button>`);
     let chosen = S.areaId;
     on("reload", "click", load);
     on("next", "click", async () => { await api("area", { id: chosen }); await refresh(); go(S.tvPaired ? "lights" : "tv"); });
@@ -253,7 +424,7 @@ const screens = {
       }
       if (areas.length === 1 && !chosen) chosen = areas[0].id;
       list.innerHTML = areas.map(a => `
-        <button class="choice ${a.id === chosen ? "on" : ""}" data-id="${esc(a.id)}"><span class="dot"></span>
+        <button type="button" class="choice ${a.id === chosen ? "on" : ""}" data-id="${esc(a.id)}"><span class="dot"></span>
           <span class="grow"><b>${esc(a.name)}</b><br>${a.lights.map(l => `<span class="tag">${esc(l)}</span>`).join("") || `<small class="muted">${a.channels} ${T("canaux", "channels")}</small>`}</span>
         </button>`).join("");
       list.querySelectorAll(".choice").forEach(b => b.onclick = () => {
@@ -271,7 +442,7 @@ const screens = {
     <h1>${T("Appairer le téléviseur", "Pair the TV")}</h1>
     <p>${T("Pour autoriser la lecture des couleurs Ambilight, la TV va afficher un code à 4 chiffres.",
            "So the app may read the Ambilight colours, the TV will show a 4-digit code.")}</p>
-    <div id="body"><button class="btn" id="req">${T("Afficher le code sur la TV", "Show code on the TV")}</button></div>`);
+    <div id="body"><button type="button" class="btn" id="req">${T("Afficher le code sur la TV", "Show code on the TV")}</button></div>`);
     on("req", "click", request);
     async function request() {
       const body = document.getElementById("body");
@@ -279,13 +450,13 @@ const screens = {
       const r = await api("tv/request", {}).catch(e => ({ error: e.message }));
       if (!r.ok) {
         body.innerHTML = `<div class="note">${T("Le téléviseur ne répond pas.", "The TV did not respond.")} <small>${esc(r.error)}</small></div>
-          <button class="btn" id="req">${T("Réessayer", "Try again")}</button>`;
+          <button type="button" class="btn" id="req">${T("Réessayer", "Try again")}</button>`;
         on("req", "click", request); return;
       }
-      body.innerHTML = `<div class="card"><p class="center">${T("Saisissez le code affiché sur la TV", "Enter the code shown on the TV")}</p>
+      body.innerHTML = `<div class="card"><label class="center field-lbl" for="pin">${T("Saisissez le code affiché sur la TV", "Enter the code shown on the TV")}</label>
         <input id="pin" class="pin" type="tel" inputmode="numeric" maxlength="4" autocomplete="one-time-code" placeholder="••••"></div>
-        <button class="btn" id="ok" disabled>${T("Appairer", "Pair")}</button>
-        <button class="btn ghost" id="req">${T("Afficher un nouveau code", "Show a new code")}</button>`;
+        <button type="button" class="btn" id="ok" disabled>${T("Appairer", "Pair")}</button>
+        <button type="button" class="btn ghost" id="req">${T("Afficher un nouveau code", "Show a new code")}</button>`;
       const pin = document.getElementById("pin");
       pin.focus();
       pin.oninput = () => {
@@ -313,7 +484,7 @@ const screens = {
     <p>${T("Activez maintenant l'Ambilight avec la télécommande. Vos lumières devraient réagir en moins de 2 secondes.",
            "Now switch Ambilight on with the remote. Your lights should join in within 2 seconds.")}</p>
     <div class="card"><div class="status" id="st"><i></i><span>…</span></div><p id="sub" style="margin:8px 0 0;font-size:15px"></p></div>
-    <button class="btn" id="done">${T("Terminé", "Done")}</button>`);
+    <button type="button" class="btn" id="done">${T("Terminé", "Done")}</button>`);
     const upd = async () => {
       await refresh().catch(() => {});
       const st = document.getElementById("st"), sub = document.getElementById("sub");
@@ -334,17 +505,28 @@ const screens = {
 
     <h2>Sync</h2>
     <div class="card">
-      <div class="seg" id="mode">${modes.map(([v, l]) => `<button data-v="${v}" class="${S.mode === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div class="seg" id="mode">${modes.map(([v, l]) => `<button type="button" data-v="${v}" class="${S.mode === v ? "on" : ""}">${l}</button>`).join("")}</div>
       <p style="margin:10px 0 0;font-size:14px">${T("« Avec Ambilight » : Hue suit la TV uniquement lorsque l'Ambilight est activé.",
         "“With Ambilight”: Hue follows the TV only while Ambilight is on.")}</p>
     </div>
 
     ${S.hasGradient === false ? "" : `<h2>${T("Bandeau LED", "Light strip")}</h2>
     <div class="card">
-      <div class="seg" id="smode">${[["fast", T("Rapide", "Fast")], ["precise", T("Précis", "Precise")]].map(([v, l]) => `<button data-v="${v}" class="${(S.stripMode || "fast") === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div class="seg" id="smode">${[["fast", T("Rapide", "Fast")], ["precise", T("Précis", "Precise")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(S.stripMode || "fast") === v ? "on" : ""}">${l}</button>`).join("")}</div>
       <p style="margin:10px 0 0;font-size:14px">${T("<b>Rapide</b> : temps de réponse court, moins de segments (3, flux Hue Entertainment). <b>Précis</b> : couleurs plus fines (5 points), plus lent ; peut aussi ralentir vos autres lampes.",
         "<b>Fast</b>: quick response, fewer colour segments (3, Hue entertainment stream). <b>Precise</b>: more accurate colours (5 colour points), slower; may also delay your other lights.")}</p>
     </div>`}
+
+    <h2>${T("Profils", "Presets")}</h2>
+    <div class="card">
+      <div class="chips" id="preset-chips">${presetChipsHtml()}</div>
+      <div class="save-row">
+        <label for="presetName" class="muted" style="position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden">${T("Nom du profil", "Preset name")}</label>
+        <input id="presetName" type="text" maxlength="32" placeholder="${T("Nouveau profil (ex. Film HDR)", "New preset (e.g. HDR Movie)")}">
+        <button type="button" class="btn soft sm" id="presetSave">${T("Enregistrer", "Save")}</button>
+      </div>
+      <div id="preset-fb" class="fb" role="status"></div>
+    </div>
 
     <h2>${T("Luminosité & couleurs", "Brightness & colour")}</h2>
     <div class="card">
@@ -352,29 +534,75 @@ const screens = {
       ${slider("whiteBrightness", S.whiteBrightness ?? S.brightness)}
       ${slider("saturation", S.saturation)}
       ${slider("gamma", S.gamma ?? 1)}
+      ${slider("minBrightness", S.minBrightness ?? 0)}
+      <div class="row">
+        <div class="grow"><label for="minBrightnessWarm">${T("Teinte chaude (2700K)", "Warm tint (2700K)")}</label>
+          <small>${T("Appliquée au plancher anti-noir OLED pour un rendu doux", "Applied to the OLED black floor for a warm glow")}</small></div>
+        <label class="switch"><input id="minBrightnessWarm" type="checkbox" ${S.minBrightnessWarm !== false ? "checked" : ""}><span></span></label>
+      </div>
     </div>
     <details><summary>${T("Réglages fins", "Fine-tuning")}</summary>
-      ${slider("smoothingMs", S.smoothingMs)}
-      ${slider("sceneCut", S.sceneCut ?? 0.35)}
-      ${slider("spread", S.spread ?? 0.45)}
-      ${slider("fps", S.fps ?? 25)}
+      <div class="det-body">
+        ${slider("smoothingMs", S.smoothingMs)}
+        ${slider("sceneCut", S.sceneCut ?? 0.35)}
+        ${slider("spread", S.spread ?? 0.45)}
+        ${slider("targetFps", S.targetFps ?? 25)}
+      </div>
+    </details>
+    <details><summary>${T("Mode nuit automatique", "Automatic night mode")} <span id="night-badge" class="tag" style="margin-left:6px"></span></summary>
+      <div class="det-body">
+        <div class="row">
+          <div class="grow"><label for="nightEnabled">${T("Activer le mode nuit", "Enable night mode")}</label>
+            <small>${T("Atténue automatiquement les lumières sur la plage horaire choisie", "Automatically dims the lights during the chosen window")}</small></div>
+          <label class="switch"><input id="nightEnabled" type="checkbox" ${S.nightEnabled ? "checked" : ""}><span></span></label>
+        </div>
+        <div class="time-row">
+          <span class="grow">${T("Plage horaire", "Time window")}</span>
+          <div class="time-pair">
+            <label for="nightStart" class="muted" style="font-size:14px">${T("Début", "Start")}</label>
+            <input id="nightStart" type="time" value="${esc(S.nightStart || "22:30")}">
+            <label for="nightEnd" class="muted" style="font-size:14px">${T("Fin", "End")}</label>
+            <input id="nightEnd" type="time" value="${esc(S.nightEnd || "07:00")}">
+          </div>
+        </div>
+        ${slider("nightBrightnessScale", S.nightBrightnessScale ?? 0.6)}
+        ${slider("nightWhiteScale", S.nightWhiteScale ?? 0.5)}
+      </div>
     </details>
 
     <h2>${T("Espace & lumières", "Area & lights")}</h2>
     <div class="card">
-      <div class="row"><div class="grow">${T("Espace de divertissement", "Entertainment area")}<small>${esc(S.areaName || "–")}</small></div><button class="btn soft" style="width:auto;margin:0;padding:10px 14px" id="area">${T("Modifier", "Change")}</button></div>
-      <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${Math.round(S.tvWidthCm / 2.214)}″</small></div><button class="btn soft" style="width:auto;margin:0;padding:10px 14px" id="lights">${T("Ajuster", "Adjust")}</button></div>
+      <div class="row"><div class="grow">${T("Espace de divertissement", "Entertainment area")}<small>${esc(S.areaName || "–")}</small></div><button type="button" class="btn soft sm" id="area">${T("Modifier", "Change")}</button></div>
+      <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${Math.round(S.tvWidthCm / 2.214)}″</small></div><button type="button" class="btn soft sm" id="lights">${T("Ajuster", "Adjust")}</button></div>
     </div>
+    <details id="lights-det"><summary>${T("Lampes (gain & activation)", "Lights (gain & toggle)")}</summary>
+      <div class="det-body" id="lights-list"><p style="font-size:14px;margin:4px 0 0">${T("Chargement des lampes …", "Loading lights …")}</p></div>
+    </details>
+
+    <h2>${T("Sauvegarde & import JSON", "JSON backup & import")}</h2>
+    <details><summary>${T("Exporter ou importer les réglages", "Export or import settings")}</summary>
+      <div class="det-body">
+        <label for="jsonBox" class="field-lbl">${T("Configuration JSON (sans identifiants TV ni clés Hue)", "JSON configuration (excludes TV credentials and Hue keys)")}</label>
+        <textarea id="jsonBox" class="json-box" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder='{ "brightness": 1.35, "white_brightness": 0.30, ... }'></textarea>
+        <div class="btn-row">
+          <button type="button" class="btn soft" id="btnExport">${T("Exporter", "Export")}</button>
+          <button type="button" class="btn soft" id="btnCopy">${T("Copier", "Copy")}</button>
+          <button type="button" class="btn" id="btnImport">${T("Importer", "Import")}</button>
+        </div>
+        <div id="json-fb" class="fb" role="status"></div>
+        <p style="font-size:13px;margin:8px 0 0">${T("Compatible avec le format <code>prototype/config.json</code> (snake_case) et l'export Android (camelCase).", "Compatible with <code>prototype/config.json</code> (snake_case) and Android export (camelCase).")}</p>
+      </div>
+    </details>
 
     <h2>${T("Aide", "Help")}</h2>
     ${faq()}
 
     <h2>${T("Connexions", "Connections")}</h2>
     <div class="card">
-      <div class="row"><div class="grow">Hue Bridge<small>${esc(S.bridgeIp || "–")}</small></div><button class="btn ghost" style="width:auto;margin:0" id="rehue">${T("Réappairer", "Re-pair")}</button></div>
-      <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${S.tvPaired ? T("appairé", "paired") : "–"}</small></div><button class="btn ghost" style="width:auto;margin:0" id="retv">${T("Réappairer", "Re-pair")}</button></div>
+      <div class="row"><div class="grow">Hue Bridge<small>${esc(S.bridgeIp || "–")}</small></div><button type="button" class="btn ghost sm" id="rehue">${T("Réappairer", "Re-pair")}</button></div>
+      <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${S.tvPaired ? T("appairé", "paired") : "–"}</small></div><button type="button" class="btn ghost sm" id="retv">${T("Réappairer", "Re-pair")}</button></div>
     </div>
-    <button class="btn danger" id="reset">${T("Tout réinitialiser", "Reset everything")}</button>
+    <button type="button" class="btn danger" id="reset">${T("Tout réinitialiser", "Reset everything")}</button>
     <footer>AmbiHue Sync ${esc(S.version)}<br>${T("Projet non officiel – non affilié à Philips, TP Vision ou Signify.", "Unofficial project – not affiliated with Philips, TP Vision or Signify.")}</footer>`);
 
     document.querySelectorAll("#mode button").forEach(b => b.onclick = async () => {
@@ -385,6 +613,86 @@ const screens = {
       document.querySelectorAll("#smode button").forEach(x => x.classList.toggle("on", x === b));
       await api("settings", { stripMode: b.dataset.v });
     });
+
+    bindPresetChips();
+    on("presetSave", "click", async () => {
+      const inp = document.getElementById("presetName");
+      const name = (inp?.value || "").trim();
+      if (!name) return setFeedback("preset-fb", T("Entrez un nom de profil.", "Enter a preset name."), "err");
+      const r = await api("preset/save", { name }).catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("preset-fb", esc(r.error || T("Enregistrement impossible.", "Could not save preset.")), "err");
+      if (inp) inp.value = "";
+      await refresh().catch(() => {});
+      syncTuningControlsFromState();
+      setFeedback("preset-fb", T("Profil enregistré.", "Preset saved."), "ok");
+    });
+
+    on("minBrightnessWarm", "change", async e => {
+      S.minBrightnessWarm = e.target.checked;
+      await api("settings", { minBrightnessWarm: e.target.checked }).catch(() => {});
+    });
+    on("nightEnabled", "change", async e => {
+      S.nightEnabled = e.target.checked;
+      await api("settings", { nightEnabled: e.target.checked }).catch(() => {});
+      await refresh().catch(() => {});
+      updateNightBadge();
+    });
+    on("nightStart", "change", async e => {
+      if (!e.target.value) return;
+      S.nightStart = e.target.value;
+      await api("settings", { nightStart: e.target.value }).catch(() => {});
+      await refresh().catch(() => {});
+      updateNightBadge();
+    });
+    on("nightEnd", "change", async e => {
+      if (!e.target.value) return;
+      S.nightEnd = e.target.value;
+      await api("settings", { nightEnd: e.target.value }).catch(() => {});
+      await refresh().catch(() => {});
+      updateNightBadge();
+    });
+    updateNightBadge();
+
+    const lightsDet = document.getElementById("lights-det");
+    let lightsLoaded = false;
+    const ensureLightsLoaded = async () => {
+      if (lightsLoaded) return;
+      lightsLoaded = true;
+      if (Array.isArray(S.knownLights) && S.knownLights.length) {
+        renderLightsPanel(S.knownLights);
+      } else {
+        const r = await api("lights").catch(() => ({ lights: [] }));
+        renderLightsPanel(r.lights || []);
+      }
+    };
+    if (lightsDet) lightsDet.addEventListener("toggle", () => { if (lightsDet.open) ensureLightsLoaded(); });
+
+    on("btnExport", "click", async () => {
+      const r = await api("config/export").catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("json-fb", T("Export impossible.", "Export failed."), "err");
+      const box = document.getElementById("jsonBox");
+      if (box) box.value = JSON.stringify(r.config, null, 2);
+      setFeedback("json-fb", T("Configuration exportée.", "Configuration exported."), "ok");
+    });
+    on("btnCopy", "click", async () => {
+      const box = document.getElementById("jsonBox");
+      if (!box || !box.value.trim()) return setFeedback("json-fb", T("Exportez ou collez du JSON d'abord.", "Export or paste JSON first."), "err");
+      const ok = await copyText(box.value);
+      setFeedback("json-fb", ok ? T("Copié dans le presse-papiers.", "Copied to clipboard.") : T("Copie impossible.", "Copy failed."), ok ? "ok" : "err");
+    });
+    on("btnImport", "click", async () => {
+      const box = document.getElementById("jsonBox");
+      const raw = (box?.value || "").trim();
+      if (!raw) return setFeedback("json-fb", T("Collez un JSON valide d'abord.", "Paste valid JSON first."), "err");
+      const r = await api("config/import", { raw }).catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("json-fb", T("Import refusé : ", "Import failed: ") + (r.error || ""), "err");
+      await refresh().catch(() => {});
+      syncTuningControlsFromState();
+      if (lightsLoaded) renderLightsPanel(S.knownLights && S.knownLights.length ? S.knownLights : Object.keys(S.lights || {}));
+      const count = Array.isArray(r.applied) ? r.applied.length : 0;
+      setFeedback("json-fb", T(`${count} paramètre(s) importé(s).`, `${count} setting(s) imported.`), "ok");
+    });
+
     bindSliders();
     on("area", "click", () => go("area"));
     on("lights", "click", () => lightsForm(false));
@@ -400,6 +708,7 @@ const screens = {
       if (!st) return;
       const [cls, txt, s2] = statusText();
       st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
+      updateNightBadge();
     };
     upd(); timers.push(setInterval(upd, 2000));
   }
@@ -409,7 +718,7 @@ function statusText() {
   if (S.mode === "off") return ["", T("Désactivé", "Turned off"), T("Hue n'est pas contrôlé par la TV.", "Hue is not controlled by the TV.")];
   switch (S.status) {
     case "SYNCING": return ["ok", T("Actif – Hue suit l'Ambilight", "Active – Hue follows Ambilight"),
-      S.restRate > 0 ? `${T("Bandeau LED", "Lightstrip")}: ${S.restRate.toFixed(1).replace(".", T(",", "."))} ${T("mises à jour/s (5 points)", "updates/s (5 colour points)")}` : `${Math.round(S.fps)} ${T("images/s", "updates/s")}`];
+      S.restRate > 0 ? `${T("Bandeau LED", "Lightstrip")}: ${S.restRate.toFixed(1).replace(".", T(",", "."))} ${T("mises à jour/s (5 points)", "updates/s (5 colour points)")}` : `${Math.round(S.fps || 0)} ${T("images/s", "updates/s")}`];
     case "WAITING": return ["wait", T("En attente d'Ambilight", "Waiting for Ambilight"), T("Activez l'Ambilight avec la télécommande.", "Switch Ambilight on with the remote.")];
     case "ERROR": return ["err", T("Problème", "Problem"), S.error || ""];
     default: return ["", T("Prêt", "Ready"), S.mode === "always" ? T("En attente du téléviseur …", "Waiting for the TV …") : ""];
@@ -417,20 +726,23 @@ function statusText() {
 }
 
 const SLIDERS = {
-  brightness:      { label: () => T("Luminosité (couleurs)", "Brightness (colours)"), min: 10,  max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
-  whiteBrightness: { label: () => T("Luminosité (blanc)", "White brightness"),        min: 0,   max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
-  saturation:      { label: () => T("Saturation", "Saturation"),                      min: 0,   max: 200,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
-  gamma:           { label: () => T("Gamma (scènes sombres)", "Gamma (dark scenes)"), min: 0.5, max: 3.0,  step: 0.1, scale: 1,   fmt: v => Number(v).toFixed(1) },
-  smoothingMs:     { label: () => T("Lissage", "Smoothing"),                          min: 0,   max: 1000, step: 50,  scale: 1,   fmt: v => Math.round(v) + " ms" },
-  sceneCut:        { label: () => T("Changement de plan", "Scene cut"),               min: 10,  max: 105,  step: 5,   scale: 100, fmt: v => Math.round(v) >= 105 ? T("Désactivé", "Off") : Math.round(v) + " %" },
-  spread:          { label: () => T("Diffusion spatiale", "Spatial spread"),          min: 15,  max: 100,  step: 5,   scale: 100, fmt: v => (v / 100).toFixed(2) },
-  fps:             { label: () => T("Fréquence", "Frame rate"),                       min: 5,   max: 25,   step: 1,   scale: 1,   fmt: v => Math.round(v) + " fps" },
+  brightness:           { label: () => T("Luminosité (couleurs)", "Brightness (colours)"),       min: 10,  max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  whiteBrightness:      { label: () => T("Luminosité (blanc)", "White brightness"),              min: 0,   max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  saturation:           { label: () => T("Saturation", "Saturation"),                            min: 0,   max: 200,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  gamma:                { label: () => T("Gamma (scènes sombres)", "Gamma (dark scenes)"),       min: 0.5, max: 3.0,  step: 0.1, scale: 1,   fmt: v => Number(v).toFixed(1) },
+  minBrightness:        { label: () => T("Plancher anti-noir (OLED)", "OLED black floor"),       min: 0,   max: 25,   step: 1,   scale: 100, fmt: v => Math.round(v) <= 0 ? T("Désactivé", "Off") : Math.round(v) + " %" },
+  smoothingMs:          { label: () => T("Lissage", "Smoothing"),                                min: 0,   max: 1000, step: 50,  scale: 1,   fmt: v => Math.round(v) + " ms" },
+  sceneCut:             { label: () => T("Changement de plan", "Scene cut"),                     min: 10,  max: 105,  step: 5,   scale: 100, fmt: v => Math.round(v) >= 105 ? T("Désactivé", "Off") : Math.round(v) + " %" },
+  spread:               { label: () => T("Diffusion spatiale", "Spatial spread"),                min: 15,  max: 100,  step: 5,   scale: 100, fmt: v => (v / 100).toFixed(2) },
+  targetFps:            { label: () => T("Fréquence", "Frame rate"),                             min: 5,   max: 25,   step: 1,   scale: 1,   fmt: v => Math.round(v) + " fps" },
+  nightBrightnessScale: { label: () => T("Luminosité nuit (couleurs)", "Night brightness"),      min: 10,  max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  nightWhiteScale:      { label: () => T("Luminosité nuit (blanc)", "Night white brightness"),   min: 0,   max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
 };
 
 function slider(key, rawVal) {
   const c = SLIDERS[key];
   const val = c.scale === 1 ? Number(rawVal) : Math.round(Number(rawVal) * c.scale);
-  return `<div class="row" style="display:block"><div style="display:flex"><span class="grow">${c.label()}</span><span class="muted" id="${key}-v">${c.fmt(val)}</span></div>
+  return `<div class="row" style="display:block"><div style="display:flex;gap:8px"><label class="grow" for="${key}">${c.label()}</label><span class="muted" id="${key}-v" style="font-variant-numeric:tabular-nums">${c.fmt(val)}</span></div>
     <input type="range" id="${key}" min="${c.min}" max="${c.max}" step="${c.step}" value="${val}"></div>`;
 }
 function bindSliders() {
@@ -444,7 +756,13 @@ function bindSliders() {
       S[r.id] = apiVal;
       document.getElementById(r.id + "-v").textContent = c.fmt(uiVal);
       clearTimeout(timersById[r.id]);
-      timersById[r.id] = setTimeout(() => api("settings", { [r.id]: apiVal }), 250);
+      timersById[r.id] = setTimeout(async () => {
+        await api("settings", { [r.id]: apiVal }).catch(() => {});
+        await refresh().catch(() => {});
+        const chips = document.getElementById("preset-chips");
+        if (chips) { chips.innerHTML = presetChipsHtml(); bindPresetChips(); }
+        updateNightBadge();
+      }, 250);
     };
   });
 }
@@ -459,17 +777,17 @@ async function lightsForm(wizard) {
   <p>${T("C'est tout ce dont l'application a besoin. Les lumières utilisées et leur position proviennent de votre espace de divertissement dans l'application Hue.",
          "That's all the app needs. Which lights take part and where they are comes from your entertainment area in the Hue app.")}</p>
   <div class="card">
-    <div class="row"><div class="grow">${T("Taille de l'écran", "Screen size")}
+    <div class="row"><div class="grow"><label for="inch">${T("Taille de l'écran", "Screen size")}</label>
       <small>${tv.auto ? esc((tv.model || "").split("/")[0]) + " · " + T("détecté", "detected") : T("à renseigner", "please enter")}</small></div>
       <input id="inch" class="short" type="number" inputmode="numeric" min="20" max="120" value="${Math.round(S.tvWidthCm / 2.214)}"> ″</div>
-    ${wizard ? "" : `<div class="row"><div class="grow">${T("Inverser le bord droit", "Invert right edge")}
+    ${wizard ? "" : `<div class="row"><div class="grow"><label for="flipRight">${T("Inverser le bord droit", "Invert right edge")}</label>
       <small>${T("Si le haut et le bas sont inversés à droite", "If top/bottom are swapped on the right")}</small></div>
       <label class="switch"><input id="flipRight" type="checkbox" ${S.flipRight ? "checked" : ""}><span></span></label></div>
-    ${S.hasBottom === false ? "" : `<div class="row"><div class="grow">${T("Inverser le bord bas", "Invert bottom edge")}
+    ${S.hasBottom === false ? "" : `<div class="row"><div class="grow"><label for="flipBottom">${T("Inverser le bord bas", "Invert bottom edge")}</label>
       <small>${T("Ambilight 4 côtés : si la gauche et la droite sont inversées en bas", "4-sided Ambilight: if left/right are swapped at the bottom")}</small></div>
       <label class="switch"><input id="flipBottom" type="checkbox" ${S.flipBottom ? "checked" : ""}><span></span></label></div>`}`}
   </div>
-  <button class="btn" id="save">${wizard ? T("Continuer", "Continue") : T("Terminé", "Done")}</button>`);
+  <button type="button" class="btn" id="save">${wizard ? T("Continuer", "Continue") : T("Terminé", "Done")}</button>`);
   on("flipRight", "change", e => api("settings", { flipRight: e.target.checked }));
   on("flipBottom", "change", e => api("settings", { flipBottom: e.target.checked }));
   on("save", "click", async () => {

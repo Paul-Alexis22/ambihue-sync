@@ -15,18 +15,23 @@ class GradientDriver(private val hue: Hue, val lightId: String, val points: Int 
 
     /** colours: r,g,b 0..1 per point, left to right */
     /** @return true if a request was sent (unchanged colours are skipped) */
-    fun send(colours: List<FloatArray>, durationMs: Int = 200): Boolean {
-        val bri = colours.maxOf { max(it[0], max(it[1], it[2])) }
-        val pts = JSONArray()
-        for (c in colours) {
-            val (x, y) = xy(c)
-            pts.put(JSONObject().put("color", JSONObject().put("xy", JSONObject().put("x", x).put("y", y))))
+    fun send(colours: List<FloatArray>, durationMs: Int = 200, enabled: Boolean = true): Boolean {
+        val body = if (!enabled) {
+            JSONObject().put("on", JSONObject().put("on", false))
+        } else {
+            if (colours.isEmpty()) return false
+            val bri = colours.maxOf { max(it[0], max(it[1], it[2])) }
+            val pts = JSONArray()
+            for (c in colours) {
+                val (x, y) = xy(c)
+                pts.put(JSONObject().put("color", JSONObject().put("xy", JSONObject().put("x", x).put("y", y))))
+            }
+            JSONObject()
+                .put("on", JSONObject().put("on", true))
+                .put("dimming", JSONObject().put("brightness", (bri * 100).coerceIn(1f, 100f).toDouble()))
+                .put("gradient", JSONObject().put("points", pts).put("mode", "interpolated_palette"))
+                .put("dynamics", JSONObject().put("duration", durationMs))
         }
-        val body = JSONObject()
-            .put("on", JSONObject().put("on", true))
-            .put("dimming", JSONObject().put("brightness", (bri * 100).coerceIn(1f, 100f).toDouble()))
-            .put("gradient", JSONObject().put("points", pts).put("mode", "interpolated_palette"))
-            .put("dynamics", JSONObject().put("duration", durationMs))
         val s = body.toString()
         if (s == last) return false
         last = s
