@@ -153,6 +153,8 @@ let liveTimer = null;
 let lastDiag = null;
 let lightNames = [];      // verbatim light names indexed by integer (preserves trailing spaces)
 let liveChannelNames = []; // verbatim channel names for live SVG tap-to-identify
+let liveView = "front";    // "front" = TV wall (x, z), "room" = top-down floorplan (x, y)
+let lastLive = null;
 let autoFmt = "android";
 let curveRaf = null;
 let updBusy = false;
@@ -423,10 +425,10 @@ function renderLiveVisualizer(resp) {
   const svg = document.getElementById("live-svg");
   const meta = document.getElementById("live-meta");
   if (!svg) return;
+  lastLive = resp;
   const edges = (resp && resp.edges) || {};
   const channels = Array.isArray(resp && resp.channels) ? resp.channels : [];
   const identifying = resp && resp.identifying ? String(resp.identifying) : null;
-  const tvX = 82, tvY = 48, tvW = 156, tvH = 88;
   const parts = [];
 
   const drawEdge = (arr, horiz, reverse, x0, y0, len, thickness) => {
@@ -444,31 +446,69 @@ function renderLiveVisualizer(resp) {
     }
   };
 
-  drawEdge(edges.top, true, false, tvX, tvY - 12, tvW, 8);
-  drawEdge(edges.bottom, true, false, tvX, tvY + tvH + 4, tvW, 8);
-  // edges.left/right are bottom->top; SVG y increases downward so draw top->bottom with reverse=true
-  drawEdge(edges.left, false, true, tvX - 12, tvY, tvH, 8);
-  drawEdge(edges.right, false, true, tvX + tvW + 4, tvY, tvH, 8);
-
-  parts.push(`<rect x="${tvX}" y="${tvY}" width="${tvW}" height="${tvH}" rx="8" fill="#18181f" stroke="currentColor" stroke-opacity="0.35" stroke-width="2"/>`);
-  parts.push(`<text x="${tvX + tvW / 2}" y="${tvY + tvH / 2 + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="#f5f5f7" opacity="0.7">TV</text>`);
+  if (liveView === "room") {
+    // Top-down room floorplan matching the Philips Hue app (y = +1 TV wall, y = -1 sofa)
+    parts.push(`<rect x="20" y="18" width="280" height="180" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="1.5"/>`);
+    parts.push(`<line x1="160" y1="22" x2="160" y2="194" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
+    parts.push(`<line x1="24" y1="108" x2="296" y2="108" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
+    // TV bar + Ambilight glow along top wall (y = +1)
+    drawEdge(edges.top, true, false, 98, 22, 124, 5);
+    drawEdge(edges.left, true, false, 88, 28, 12, 4);
+    drawEdge(edges.right, true, false, 220, 28, 12, 4);
+    parts.push(`<rect x="98" y="28" width="124" height="10" rx="3" fill="#18181f" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.4"/>`);
+    parts.push(`<text x="160" y="50" text-anchor="middle" font-size="8.5" fill="currentColor" opacity="0.5">${T("Mur TV", "TV wall")}</text>`);
+    // Sofa silhouette at bottom wall (y = -1)
+    parts.push(`<rect x="98" y="170" width="124" height="18" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.2"/>`);
+    parts.push(`<text x="160" y="182" text-anchor="middle" font-size="8.5" fill="currentColor" opacity="0.5">${T("Canapé", "Sofa")}</text>`);
+    parts.push(`<text x="27" y="111" text-anchor="start" font-size="8" fill="currentColor" opacity="0.38">${T("G", "L")}</text>`);
+    parts.push(`<text x="293" y="111" text-anchor="end" font-size="8" fill="currentColor" opacity="0.38">${T("D", "R")}</text>`);
+  } else {
+    // Front TV wall view (x = left/right, z = height)
+    const tvX = 96, tvY = 68, tvW = 128, tvH = 72;
+    parts.push(`<rect x="14" y="14" width="292" height="184" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="1.2"/>`);
+    parts.push(`<line x1="160" y1="18" x2="160" y2="194" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
+    parts.push(`<line x1="18" y1="104" x2="302" y2="104" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
+    drawEdge(edges.top, true, false, tvX, tvY - 10, tvW, 6.5);
+    drawEdge(edges.bottom, true, false, tvX, tvY + tvH + 3.5, tvW, 6.5);
+    // edges.left/right are bottom->top; SVG y increases downward so draw top->bottom with reverse=true
+    drawEdge(edges.left, false, true, tvX - 10, tvY, tvH, 6.5);
+    drawEdge(edges.right, false, true, tvX + tvW + 3.5, tvY, tvH, 6.5);
+    // TV bezel + subtle stand foot
+    parts.push(`<rect x="${tvX}" y="${tvY}" width="${tvW}" height="${tvH}" rx="7" fill="#18181f" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.8"/>`);
+    parts.push(`<line x1="138" y1="${tvY + tvH + 12}" x2="182" y2="${tvY + tvH + 12}" stroke="currentColor" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round"/>`);
+    parts.push(`<text x="${tvX + tvW / 2}" y="${tvY + tvH / 2 + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="#f5f5f7" opacity="0.72">TV</text>`);
+    parts.push(`<text x="160" y="25" text-anchor="middle" font-size="8" fill="currentColor" opacity="0.38">${T("Plafond", "Ceiling")}</text>`);
+    parts.push(`<text x="160" y="192" text-anchor="middle" font-size="8" fill="currentColor" opacity="0.38">${T("Sol", "Floor")}</text>`);
+  }
 
   liveChannelNames = [];
+  let hasDepthLight = false;
   channels.forEach((ch, idx) => {
     const name = String(ch.name ?? "");
     liveChannelNames[idx] = name;
-    const xNorm = Math.max(-1.25, Math.min(1.25, Number(ch.x) || 0));
-    const zNorm = Math.max(-1.25, Math.min(1.25, Number(ch.z) || 0));
-    const cx = (160 + xNorm * 116).toFixed(1);
-    const cy = (92 - zNorm * 62).toFixed(1);
+    const xRaw = Math.max(-1.08, Math.min(1.08, Number(ch.x) || 0));
+    const yVal = Number.isFinite(Number(ch.y)) ? Number(ch.y) : 1;
+    const yRaw = Math.max(-1.08, Math.min(1.08, yVal));
+    const zRaw = Math.max(-1.08, Math.min(1.08, Number(ch.z) || 0));
+    const cxNum = liveView === "room" ? (160 + xRaw * 122) : (160 + xRaw * 124);
+    const cyNum = liveView === "room" ? (108 - yRaw * 74) : (104 - zRaw * 72);
+    const cx = cxNum.toFixed(1);
+    const cy = cyNum.toFixed(1);
     const col = rgbCss(ch.rgb);
     const isId = identifying !== null && identifying === name;
+    const isRoomSide = liveView === "front" && yVal < 0.3;
+    if (isRoomSide) hasDepthLight = true;
+    const anchor = cxNum < 62 ? "start" : (cxNum > 258 ? "end" : "middle");
+    const labelX = anchor === "start" ? (cxNum - 8).toFixed(1) : (anchor === "end" ? (cxNum + 8).toFixed(1) : cx);
+    const labelY = cyNum > 176 ? (cyNum - 13).toFixed(1) : (cyNum + 20).toFixed(1);
     const label = esc(name);
     const shortLabel = esc(name.trim().slice(0, 14) || `#${ch.id}`);
     parts.push(`<g class="live-ch" data-live-idx="${idx}" role="button" tabindex="0" aria-label="${T("Identifier", "Identify")} ${label}">` +
       (isId ? `<circle class="ring" cx="${cx}" cy="${cy}" r="11" fill="none" stroke="#fff" stroke-width="2.5"/>` : "") +
-      `<circle cx="${cx}" cy="${cy}" r="9.5" fill="${col}" stroke="${isId ? "#ffffff" : "rgba(0,0,0,.45)"}" stroke-width="${isId ? "2.5" : "1.5"}"/>` +
-      `<text x="${cx}" y="${(Number(cy) + 20).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="currentColor" opacity="0.75">${shortLabel}</text>` +
+      `<circle cx="${cx}" cy="${cy}" r="13.5" fill="${col}" fill-opacity="0.24"/>` +
+      (isRoomSide ? `<circle cx="${cx}" cy="${cy}" r="11.5" fill="none" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.1" stroke-dasharray="2.5 2"/>` : "") +
+      `<circle cx="${cx}" cy="${cy}" r="8.5" fill="${col}" stroke="${isId ? "#ffffff" : "rgba(0,0,0,.48)"}" stroke-width="${isId ? "2.5" : "1.4"}"/>` +
+      `<text x="${labelX}" y="${labelY}" text-anchor="${anchor}" font-size="8.2" fill="currentColor" opacity="0.82">${shortLabel}</text>` +
       `<title>${label}</title></g>`);
   });
 
@@ -486,7 +526,9 @@ function renderLiveVisualizer(resp) {
   });
   if (meta) {
     if (resp && resp.active) {
-      meta.textContent = T(`${channels.length} canal(aux) Hue actif(s) en direct`, `${channels.length} live Hue channel(s)`);
+      const base = T(`${channels.length} canal(aux) Hue actif(s) en direct`, `${channels.length} live Hue channel(s)`);
+      const note = hasDepthLight ? T(" · cercle pointillé = éloigné du mur TV", " · dashed ring = away from TV wall") : "";
+      meta.textContent = base + note;
     } else if (resp && resp.status === "WAITING") {
       meta.textContent = T("En attente d'Ambilight sur le téléviseur…", "Waiting for Ambilight on the TV…");
     } else if (resp && resp.status === "ERROR") {
@@ -946,9 +988,13 @@ const screens = {
     </details>
     <details id="live-det"><summary>${T("Aperçu en direct (TV & Hue)", "Live preview (TV & Hue)")}</summary>
       <div class="det-body live-box">
-        <svg id="live-svg" class="live-svg" width="320" height="200" viewBox="0 0 320 200" role="img" aria-label="${T("Schéma en direct des bords Ambilight et des lampes Hue", "Live diagram of Ambilight edges and Hue lights")}"></svg>
+        <div class="seg" id="liveView" style="margin-bottom:10px">
+          <button type="button" data-v="front" class="${liveView === "front" ? "on" : ""}">${T("Face (TV)", "Front (TV)")}</button>
+          <button type="button" data-v="room" class="${liveView === "room" ? "on" : ""}">${T("Pièce (dessus)", "Room (top)")}</button>
+        </div>
+        <svg id="live-svg" class="live-svg" width="320" height="216" viewBox="0 0 320 216" role="img" aria-label="${T("Schéma en direct des bords Ambilight et des lampes Hue", "Live diagram of Ambilight edges and Hue lights")}"></svg>
         <p id="live-meta" class="muted" style="font-size:13px;margin:8px 0 2px">${T("Ouvrez pour afficher les couleurs en direct…", "Open to display live colours…")}</p>
-        <p class="muted" style="font-size:12px;margin:0">${T("Touchez une lampe sur le schéma pour la faire clignoter.", "Tap a light on the diagram to flash it.")}</p>
+        <p class="muted" style="font-size:12px;margin:0">${T("Positions issues de votre espace Hue. Touchez une lampe pour la faire clignoter.", "Positions come from your Hue area. Tap a light to flash it.")}</p>
         <div id="live-fb" class="fb" role="status"></div>
       </div>
     </details>
@@ -1214,6 +1260,11 @@ const screens = {
         clearInterval(liveTimer);
         liveTimer = null;
       }
+    });
+    document.querySelectorAll("#liveView button").forEach(b => b.onclick = () => {
+      liveView = b.dataset.v === "room" ? "room" : "front";
+      document.querySelectorAll("#liveView button").forEach(x => x.classList.toggle("on", x === b));
+      if (lastLive) renderLiveVisualizer(lastLive);
     });
 
     on("autoAction", "change", updateAutomationSnippet);

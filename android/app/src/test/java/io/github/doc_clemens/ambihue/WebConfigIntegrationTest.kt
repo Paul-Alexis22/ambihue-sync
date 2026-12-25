@@ -557,7 +557,7 @@ class WebConfigIntegrationTest {
 
             viz.update(
                 cols = mapOf(("top" to 0) to floatArrayOf(1f, 0f, 0.5f)),
-                channelPositions = mapOf(7 to (0.5f to -0.2f)),
+                channelPositions = mapOf(7 to LiveVisualizer.ChannelPos(0.5f, 0.8f, -0.2f)),
                 channels = mapOf(7 to floatArrayOf(0f, 1f, 0f)),
                 channelNames = mapOf(7 to "Play gauche"),
             )
@@ -565,7 +565,9 @@ class WebConfigIntegrationTest {
             val active = JSONObject(lreq("GET", "/api/live").third)
             assertTrue(active.getBoolean("active"))
             assertEquals(1, active.getJSONArray("channels").length())
-            assertEquals("Play gauche", active.getJSONArray("channels").getJSONObject(0).getString("name"))
+            val ch0 = active.getJSONArray("channels").getJSONObject(0)
+            assertEquals("Play gauche", ch0.getString("name"))
+            assertEquals(0.8, ch0.getDouble("y"), 1e-4)
         } finally {
             SyncService.status.set(SyncService.Status.IDLE)
             liveWeb.stop()

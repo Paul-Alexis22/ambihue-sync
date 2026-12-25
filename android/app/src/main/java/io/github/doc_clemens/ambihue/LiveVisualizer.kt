@@ -23,10 +23,17 @@ class LiveVisualizer(
         val endNs: Long,
     )
 
+    data class ChannelPos(
+        val x: Float,
+        val y: Float = 1f,
+        val z: Float,
+    )
+
     data class ChannelPoint(
         val id: Int,
         val name: String,
         val x: Float,
+        val y: Float,
         val z: Float,
         val r: Int,
         val g: Int,
@@ -127,7 +134,7 @@ class LiveVisualizer(
      */
     fun update(
         cols: Map<Zone, FloatArray>,
-        channelPositions: Map<Int, Pair<Float, Float>>,
+        channelPositions: Map<Int, ChannelPos>,
         channels: Map<Int, FloatArray>,
         channelNames: Map<Int, String>,
         flipRight: Boolean = false,
@@ -159,14 +166,15 @@ class LiveVisualizer(
         val chList = ArrayList<ChannelPoint>(channels.size)
         for (id in channels.keys.sorted()) {
             val rgb = channels[id] ?: continue
-            val pos = channelPositions[id] ?: (0f to 0f)
+            val pos = channelPositions[id] ?: DEFAULT_POS
             val bytes = toRgbBytes(rgb)
             chList.add(
                 ChannelPoint(
                     id = id,
                     name = channelNames[id] ?: "#$id",
-                    x = pos.first,
-                    z = pos.second,
+                    x = pos.x,
+                    y = pos.y,
+                    z = pos.z,
                     r = bytes[0],
                     g = bytes[1],
                     b = bytes[2],
@@ -201,6 +209,7 @@ class LiveVisualizer(
                     .put("id", ch.id)
                     .put("name", ch.name)
                     .put("x", ch.x.toDouble())
+                    .put("y", ch.y.toDouble())
                     .put("z", ch.z.toDouble())
                     .put("rgb", JSONArray().put(ch.r).put(ch.g).put(ch.b))
             )
@@ -218,6 +227,7 @@ class LiveVisualizer(
     companion object {
         private val SIDES = listOf("left", "top", "right", "bottom")
         private const val PULSE_HALF_PERIOD_NS = 400_000_000L
+        private val DEFAULT_POS = ChannelPos(0f, 1f, 0f)
         private val WHITE = floatArrayOf(1f, 1f, 1f)
         private val BLACK = floatArrayOf(0f, 0f, 0f)
 
@@ -230,10 +240,14 @@ class LiveVisualizer(
             toByte(rgb.getOrElse(2) { 0f }),
         )
 
-        /** Extracts finite `(x, z)` channel coordinates from Hue entertainment area JSON. */
-        fun extractChannelPositions(channelsJson: JSONArray?): Map<Int, Pair<Float, Float>> {
+        /**
+         * Extracts finite `(x, y, z)` channel coordinates from Hue entertainment area JSON.
+         * Hue convention: `x` = -1 left .. +1 right, `y` = +1 TV wall .. -1 behind sofa,
+         * `z` = -1 floor .. +1 ceiling. When `y` is omitted or non-finite, defaults to `1f` (TV wall).
+         */
+        fun extractChannelPositions(channelsJson: JSONArray?): Map<Int, ChannelPos> {
             if (channelsJson == null || channelsJson.length() == 0) return emptyMap()
-            val out = HashMap<Int, Pair<Float, Float>>(channelsJson.length())
+            val out = HashMap<Int, ChannelPos>(channelsJson.length())
             for (i in 0 until channelsJson.length()) {
                 val ch = channelsJson.optJSONObject(i) ?: continue
                 if (!ch.has("channel_id")) continue
@@ -243,7 +257,13 @@ class LiveVisualizer(
                 val x = pos.optDouble("x", Double.NaN)
                 val z = pos.optDouble("z", Double.NaN)
                 if (!x.isFinite() || !z.isFinite()) continue
-                out[id] = x.toFloat().coerceIn(-1.5f, 1.5f) to z.toFloat().coerceIn(-1.5f, 1.5f)
+                val yRaw = pos.optDouble("y", Double.NaN)
+                val y = if (yRaw.isFinite()) yRaw.toFloat().coerceIn(-1.5f, 1.5f) else 1f
+                out[id] = ChannelPos(
+                    x = x.toFloat().coerceIn(-1.5f, 1.5f),
+                    y = y,
+                    z = z.toFloat().coerceIn(-1.5f, 1.5f),
+                )
             }
             return out
         }

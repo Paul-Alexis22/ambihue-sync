@@ -26,7 +26,7 @@ class LiveVisualizerTest {
 
         viz.update(
             cols = mapOf(("top" to 0) to floatArrayOf(1f, 0f, 0f)),
-            channelPositions = mapOf(1 to (-1f to 0f)),
+            channelPositions = mapOf(1 to LiveVisualizer.ChannelPos(-1f, 0.2f, 0f)),
             channels = mapOf(1 to floatArrayOf(1f, 0f, 0f)),
             channelNames = mapOf(1 to "Lampe gauche"),
         )
@@ -58,11 +58,17 @@ class LiveVisualizerTest {
         )
         val positions = LiveVisualizer.extractChannelPositions(
             JSONArray()
-                .put(JSONObject().put("channel_id", 1).put("position", JSONObject().put("x", -0.8).put("z", 0.2)))
+                .put(JSONObject().put("channel_id", 1).put("position", JSONObject().put("x", -0.8).put("y", 0.35).put("z", 0.2)))
                 .put(JSONObject().put("channel_id", 2).put("position", JSONObject().put("x", "nan").put("z", 0.0)))
+                .put(JSONObject().put("channel_id", 3).put("position", JSONObject().put("x", 2.5).put("z", -0.4)))
+                .put(JSONObject().put("channel_id", 4).put("position", JSONObject().put("x", 0.0).put("y", -3.0).put("z", 0.0)))
                 .put(JSONObject().put("bad", true))
         )
-        assertEquals(1, positions.size)
+        assertEquals(3, positions.size)
+        assertEquals(0.35f, positions[1]!!.y, 1e-4f)
+        assertEquals(1.5f, positions[3]!!.x, 1e-4f)
+        assertEquals(1.0f, positions[3]!!.y, 1e-4f) // omitted y defaults to TV wall (+1)
+        assertEquals(-1.5f, positions[4]!!.y, 1e-4f) // y clamped to [-1.5, 1.5]
 
         // Default orientation: bottom reversed to left->right, right ascending
         viz.update(
@@ -87,7 +93,9 @@ class LiveVisualizerTest {
         val chs = j1.getJSONArray("channels")
         assertEquals(2, chs.length())
         assertEquals("Mur TV amp droite ", chs.getJSONObject(0).getString("name"))
+        assertEquals(0.35, chs.getJSONObject(0).getDouble("y"), 1e-4)
         assertEquals("#2", chs.getJSONObject(1).getString("name"))
+        assertEquals(1.0, chs.getJSONObject(1).getDouble("y"), 1e-4)
         assertEquals(listOf(0, 0, 0), jsonIntList(chs.getJSONObject(1).getJSONArray("rgb")))
 
         // Flipped orientation reverses right and keeps bottom ascending
@@ -186,7 +194,7 @@ class LiveVisualizerTest {
         val errors = java.util.Collections.synchronizedList(ArrayList<Throwable>())
         val latch = java.util.concurrent.CountDownLatch(8)
         val names = mapOf(0 to "A", 1 to "B ")
-        val pos = mapOf(0 to (-1f to 0f), 1 to (1f to 0f))
+        val pos = mapOf(0 to LiveVisualizer.ChannelPos(-1f, 0.5f, 0f), 1 to LiveVisualizer.ChannelPos(1f, 0.9f, 0f))
         val cols = mapOf(("top" to 0) to floatArrayOf(0.5f, 0.2f, 0.8f))
         val chs = mapOf(0 to floatArrayOf(0.5f, 0.2f, 0.8f), 1 to floatArrayOf(0.1f, 0.9f, 0.3f))
         val grad = listOf(floatArrayOf(0.2f, 0.4f, 0.6f))
