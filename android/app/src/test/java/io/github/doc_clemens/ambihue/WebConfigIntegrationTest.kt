@@ -731,4 +731,95 @@ class WebConfigIntegrationTest {
         assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
         assertEquals(15, okCount.get())
     }
+
+    @Test
+    fun liveEndpointReflectsMovedAndAddedBulbsAcrossPollsAndServes25dHtmlWithCsp() {
+        val indexFile = listOf(
+            java.io.File("src/main/assets/web/index.html"),
+            java.io.File("android/app/src/main/assets/web/index.html"),
+        ).first { it.exists() }
+        val realHtml = indexFile.readBytes()
+        val viz = LiveVisualizer(nanoClock = { 1_000_000_000L }, wallClockMs = { 50_000L })
+        val liveWeb = WebConfig(
+            ctx = null,
+            prefs = prefs,
+            port = 0,
+            htmlProvider = { realHtml },
+            versionProvider = { "0.5.2-test" },
+            nowMinutesProvider = { 12 * 60 },
+            liveVisualizer = viz,
+        )
+        liveWeb.start()
+        assertTrue(liveWeb.awaitStart(3000))
+        try {
+            fun lreq(method: String, path: String, token: String? = prefs.webToken): Triple<Int, Map<String, String>, String> {
+                val c = URL("http://127.0.0.1:${liveWeb.boundPort}$path").openConnection() as HttpURLConnection
+                c.requestMethod = method
+                if (token != null) c.setRequestProperty("X-Token", token)
+                val code = c.responseCode
+                val hdrs = HashMap<String, String>()
+                c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.first() }
+                val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                c.disconnect()
+                return Triple(code, hdrs, text)
+            }
+
+            // GET / serves real index.html with Salon 2.5D markup & SHA-256 CSP
+            val (htmlCode, htmlHdrs, htmlBody) = lreq("GET", "/", token = null)
+            assertEquals(200, htmlCode)
+            assertTrue("Expected Pièce 2.5D in index.html", htmlBody.contains("Pièce 2.5D"))
+            assertTrue("Expected live-pills in index.html", htmlBody.contains("live-pills"))
+            val csp = htmlHdrs["content-security-policy"] ?: ""
+            assertTrue("Expected sha256 CSP header, got: $csp", csp.contains("'sha256-"))
+            assertTrue("Expected style-src unsafe-inline for pill swatches, got: $csp", csp.contains("style-src 'unsafe-inline'"))
+
+            // Initial snapshot: single bulb on right wall
+            val names1 = mapOf(7 to "Mur TV amp droite ")
+            viz.update(
+                cols = mapOf(("top" to 0) to floatArrayOf(1f, 0.5f, 0f)),
+                channelPositions = mapOf(7 to LiveVisualizer.ChannelPos(0.5f, 0.8f, -0.2f)),
+                channels = mapOf(7 to floatArrayOf(1f, 0.5f, 0f)),
+                channelNames = names1,
+            )
+            SyncService.status.set(SyncService.Status.SYNCING)
+            val j1 = JSONObject(lreq("GET", "/api/live").third)
+            assertEquals(1, j1.getJSONArray("channels").length())
+            assertEquals(0.5, j1.getJSONArray("channels").getJSONObject(0).getDouble("x"), 1e-4)
+
+            // Move bulb 7 across room + add 3-segment gradient strip
+            val names2 = mapOf(
+                7 to "Mur TV amp droite ",
+                10 to "Bandeau TV",
+                11 to "Bandeau TV",
+                12 to "Bandeau TV",
+            )
+            viz.update(
+                cols = mapOf(("top" to 0) to floatArrayOf(0f, 0.5f, 1f)),
+                channelPositions = mapOf(
+                    7 to LiveVisualizer.ChannelPos(-0.9f, -0.6f, 0.7f),
+                    10 to LiveVisualizer.ChannelPos(-0.5f, 0.95f, -0.6f),
+                    11 to LiveVisualizer.ChannelPos(0.0f, 0.95f, -0.6f),
+                    12 to LiveVisualizer.ChannelPos(0.5f, 0.95f, -0.6f),
+                ),
+                channels = mapOf(
+                    7 to floatArrayOf(0f, 0.5f, 1f),
+                    10 to floatArrayOf(1f, 0f, 0f),
+                    11 to floatArrayOf(0f, 1f, 0f),
+                    12 to floatArrayOf(0f, 0f, 1f),
+                ),
+                channelNames = names2,
+            )
+            val j2 = JSONObject(lreq("GET", "/api/live").third)
+            val chs2 = j2.getJSONArray("channels")
+            assertEquals(4, chs2.length())
+            val moved = chs2.getJSONObject(0)
+            assertEquals("Mur TV amp droite ", moved.getString("name"))
+            assertEquals(-0.9, moved.getDouble("x"), 1e-4)
+            assertEquals(-0.6, moved.getDouble("y"), 1e-4)
+            assertEquals(0.7, moved.getDouble("z"), 1e-4)
+        } finally {
+            SyncService.status.set(SyncService.Status.IDLE)
+            liveWeb.stop()
+        }
+    }
 }

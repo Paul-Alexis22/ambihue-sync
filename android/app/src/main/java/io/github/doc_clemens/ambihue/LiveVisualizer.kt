@@ -46,6 +46,8 @@ class LiveVisualizer(
         val channels: List<ChannelPoint>,
     )
 
+    enum class LayoutChange { NONE, MOVED, TOPOLOGY_CHANGED }
+
     private val watchUntilNs = AtomicLong(0L)
     private val lastPublishNs = AtomicLong(0L)
     private val identify = AtomicReference<IdentifyState?>(null)
@@ -266,6 +268,25 @@ class LiveVisualizer(
                 )
             }
             return out
+        }
+
+        /** Compares two channel position maps to distinguish moves from channel additions/removals. */
+        fun detectLayoutChange(
+            previous: Map<Int, ChannelPos>,
+            current: Map<Int, ChannelPos>,
+            epsilon: Float = 0.005f,
+        ): LayoutChange {
+            if (previous.keys != current.keys) return LayoutChange.TOPOLOGY_CHANGED
+            for ((id, oldPos) in previous) {
+                val newPos = current[id] ?: return LayoutChange.TOPOLOGY_CHANGED
+                if (kotlin.math.abs(oldPos.x - newPos.x) >= epsilon ||
+                    kotlin.math.abs(oldPos.y - newPos.y) >= epsilon ||
+                    kotlin.math.abs(oldPos.z - newPos.z) >= epsilon
+                ) {
+                    return LayoutChange.MOVED
+                }
+            }
+            return LayoutChange.NONE
         }
     }
 }

@@ -92,6 +92,18 @@ class Hue(
         return out
     }
 
+    /** Fetches a single entertainment area by id (with strict path-safety validation). */
+    fun area(id: String, close: Boolean = true): Area? {
+        val safeId = id.trim()
+        if (safeId.isEmpty() || '/' in safeId || '?' in safeId || '#' in safeId || ".." in safeId) return null
+        val arr = get("entertainment_configuration/$safeId", close = close)
+        val it = arr.optJSONObject(0) ?: return null
+        val foundId = it.optString("id").takeIf { s -> s.isNotEmpty() } ?: return null
+        val name = it.optJSONObject("metadata")?.optString("name") ?: foundId
+        val ch = it.optJSONArray("channels") ?: JSONArray()
+        return Area(foundId, name, ch)
+    }
+
     /** channel_id -> light (device) name */
     fun channelNames(area: Area): Map<Int, String> {
         val ents = get("entertainment").let { a ->

@@ -210,14 +210,16 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val out = Output(hue, area)
         val names = out.names
         knownLights.set(names.values.distinct())
-        val channelPositions = LiveVisualizer.extractChannelPositions(area.channels)
+        var currentChannels = area.channels
+        val channelPositionsRef = AtomicReference(LiveVisualizer.extractChannelPositions(area.channels))
+        val pendingChannelsRef = AtomicReference<org.json.JSONArray?>(null)
         val topo = tv.topology() ?: throw IllegalStateException("TV not reachable")
         hasBottom = topo.optInt("bottom") > 0
         val strips = runCatching { Strips.candidates(hue, area) }.getOrDefault(emptyList())
         fun mappers(): Pair<Mapper, Pair<Mapper, Map<Int, Pair<String, Int>>>> {
             val lights = Strips.effective(prefs.lights, strips)
             val (pc, pids) = pointChannels(out.gradients.keys, lights)
-            return Mapper(topo, area.channels, names, lights, prefs.tvWidthCm, spread = prefs.spread, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to
+            return Mapper(topo, currentChannels, names, lights, prefs.tvWidthCm, spread = prefs.spread, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to
                 (Mapper(topo, pc, emptyMap(), org.json.JSONObject(), prefs.tvWidthCm, spread = prefs.spread, flipRight = prefs.flipRight, flipBottom = prefs.flipBottom) to pids)
         }
         var (mapper, pm) = mappers()
@@ -232,6 +234,34 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         diagnostics.recordSessionStart()
         val latest = AtomicReference<Map<Zone, FloatArray>?>(null)
         val active = AtomicBoolean(true)
+
+        // layout watcher: polls Hue every 3 s while the live preview is open (zero requests in background)
+        val layoutWatcher = Thread({
+            var lastPollNs = System.nanoTime()
+            val watchedIntervalNs = 3_000_000_000L
+            while (active.get()) {
+                try { Thread.sleep(500) } catch (_: InterruptedException) { if (!active.get()) break }
+                if (!active.get()) break
+                val nowNs = System.nanoTime()
+                if (!liveVisualizer.isWatched(nowNs)) continue
+                if (nowNs - lastPollNs < watchedIntervalNs) continue
+                lastPollNs = nowNs
+                val freshArea = runCatching { hue.area(area.id, close = true) }.getOrNull() ?: continue
+                val freshPos = LiveVisualizer.extractChannelPositions(freshArea.channels)
+                if (freshPos.isEmpty()) continue
+                when (LiveVisualizer.detectLayoutChange(channelPositionsRef.get(), freshPos)) {
+                    LiveVisualizer.LayoutChange.MOVED -> {
+                        channelPositionsRef.set(freshPos)
+                        pendingChannelsRef.set(freshArea.channels)
+                        mapperDirty.set(true)
+                    }
+                    LiveVisualizer.LayoutChange.TOPOLOGY_CHANGED -> {
+                        sessionDirty.set(true)
+                    }
+                    LiveVisualizer.LayoutChange.NONE -> Unit
+                }
+            }
+        }, "ambihue-layout").apply { isDaemon = true; start() }
 
         // reader: newest TV colours, at most 25 reads/s (only GETs – never write to the TV)
         val reader = Thread({
@@ -321,6 +351,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 }
                 if (mode == "off") break
                 if (mapperDirty.getAndSet(false)) {
+                    pendingChannelsRef.getAndSet(null)?.let { currentChannels = it }
                     val m = mappers(); mapper = m.first; pm = m.second
                 }
                 Thread.interrupted() // clear interrupts from pref changes
@@ -357,7 +388,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 out.sendStream(finalStream)
                 diagnostics.recordSend()
                 if (liveVisualizer.shouldPublish(t0Ns)) {
-                    liveVisualizer.update(cols, channelPositions, finalStream, names, flipRight, flipBottom, t0Ns)
+                    liveVisualizer.update(cols, channelPositionsRef.get(), finalStream, names, flipRight, flipBottom, t0Ns)
                 }
                 if (out.gradients.isNotEmpty()) {
                     val pc = pointSmoother.step(
@@ -394,7 +425,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             }
         } finally {
             active.set(false)
+            layoutWatcher.interrupt()
             reader.interrupt()
+            runCatching { layoutWatcher.join(500) }
             runCatching { reader.join(500) }
             out.stop()
             liveVisualizer.clear()

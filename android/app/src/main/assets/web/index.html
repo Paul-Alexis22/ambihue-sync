@@ -124,13 +124,23 @@ details .det-body{padding-bottom:14px}
 .diag-err-row{padding:3px 0;border-top:1px solid var(--line);word-break:break-word}
 .diag-err-row:first-child{border-top:0}
 .live-box{contain:layout style paint}
-.live-svg{width:100%;height:auto;display:block;border-radius:12px;background:var(--field);touch-action:manipulation}
-.live-ch{cursor:pointer}
-.live-ch circle.ring{animation:idpulse 0.8s ease-out infinite}
-@keyframes idpulse{from{r:11;opacity:.95}to{r:20;opacity:0}}
+.live-stage{border-radius:14px;background:#10121a;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.live-svg{width:100%;height:auto;display:block;touch-action:manipulation}
+.live-ch{cursor:pointer;outline:none}
+.live-ch .orb-core{transition:transform .16s ease;transform-box:fill-box;transform-origin:center}
+.live-ch:hover .orb-core,.live-ch:focus-visible .orb-core{transform:scale(1.16)}
+.live-ch circle.ring{animation:idpulse .8s ease-out infinite}
+@keyframes idpulse{from{r:10;opacity:.95}to{r:21;opacity:0}}
+.live-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.live-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:var(--field);color:var(--text);font-size:12.5px;font-weight:500;cursor:pointer;line-height:1.2;max-width:100%}
+.live-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-pill .sw{width:9px;height:9px;border-radius:50%;flex:none;box-shadow:0 0 6px currentColor}
+.live-pill .sw.strip{width:18px;border-radius:999px}
+.live-pill.off{opacity:.52}
+.live-pill.id{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}
 .auto-grid{display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:10px}
 .code-box{margin:10px 0 0;padding:11px 12px;border-radius:12px;background:var(--field);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre-wrap;word-break:break-word;user-select:all}
-@media (prefers-reduced-motion:reduce){.screen,.pulse circle.ring,.live-ch circle.ring{animation:none!important}.spinner{animation-duration:2.4s}}
+@media (prefers-reduced-motion:reduce){.screen,.pulse circle.ring,.live-ch circle.ring{animation:none!important}.live-ch .orb-core{transition:none!important}.spinner{animation-duration:2.4s}}
 footer{margin-top:28px;text-align:center;font-size:13px;color:var(--muted)}
 </style>
 </head>
@@ -153,7 +163,7 @@ let liveTimer = null;
 let lastDiag = null;
 let lightNames = [];      // verbatim light names indexed by integer (preserves trailing spaces)
 let liveChannelNames = []; // verbatim channel names for live SVG tap-to-identify
-let liveView = "front";    // "front" = TV wall (x, z), "room" = top-down floorplan (x, y)
+let liveView = "iso";      // "iso" = 2.5D room (x, y, z), "front" = TV wall (x, z), "room" = top-down floorplan (x, y)
 let lastLive = null;
 let autoFmt = "android";
 let curveRaf = null;
@@ -424,109 +434,292 @@ function rgbCss(rgb) {
 function renderLiveVisualizer(resp) {
   const svg = document.getElementById("live-svg");
   const meta = document.getElementById("live-meta");
+  const pillsEl = document.getElementById("live-pills");
   if (!svg) return;
   lastLive = resp;
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const avgRgb = list => {
+    if (!Array.isArray(list) || !list.length) return [28, 32, 44];
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!Array.isArray(c) || c.length < 3) continue;
+      r += Number(c[0]) || 0; g += Number(c[1]) || 0; b += Number(c[2]) || 0; n++;
+    }
+    return n ? [r / n, g / n, b / n] : [28, 32, 44];
+  };
+  const rgbTriplet = rgb => {
+    if (!Array.isArray(rgb) || rgb.length < 3) return [45, 48, 60];
+    return [
+      clamp(Math.round(Number(rgb[0]) || 0), 0, 255),
+      clamp(Math.round(Number(rgb[1]) || 0), 0, 255),
+      clamp(Math.round(Number(rgb[2]) || 0), 0, 255),
+    ];
+  };
+  const gradStops = list => {
+    if (!Array.isArray(list) || !list.length) return `<stop offset="0%" stop-color="#222634"/>`;
+    if (list.length === 1) {
+      const c = rgbCss(list[0]);
+      return `<stop offset="0%" stop-color="${c}"/><stop offset="100%" stop-color="${c}"/>`;
+    }
+    return list.map((c, i) => `<stop offset="${Math.round((i / (list.length - 1)) * 100)}%" stop-color="${rgbCss(c)}"/>`).join("");
+  };
+  const blendOver = (base, tint, k) => `rgb(${clamp(Math.round(base[0] + (tint[0] - base[0]) * k), 0, 255)},${clamp(Math.round(base[1] + (tint[1] - base[1]) * k), 0, 255)},${clamp(Math.round(base[2] + (tint[2] - base[2]) * k), 0, 255)})`;
+
+  const projectIso = (x, y, z) => {
+    // Hue convention: x = -1 left .. +1 right, y = +1 TV wall .. -1 sofa, z = -1 floor .. +1 ceiling
+    const xC = clamp(x, -1.05, 1.05);
+    const yC = clamp(y, -1.05, 1.05);
+    const zC = clamp(z, -1.05, 1.05);
+    const t = clamp((1 - yC) / 2, 0, 1);
+    const spread = 1 + t * 0.30;
+    const fx = 180 + xC * 116 * spread;
+    const fy = 132 + t * 62;
+    const zNorm = clamp((zC + 1) / 2, 0, 1);
+    const elev = zNorm * 98 * (1 - t * 0.14); // z=0 at y=+1 => y = 132 - 49 = 83 (TV midline)
+    return { fx, fy, x: fx, y: fy - elev, scale: 0.88 + t * 0.24 };
+  };
+  const projectFront = (x, z) => ({
+    fx: 0,
+    fy: 0,
+    x: 180 + clamp(x, -1.08, 1.08) * 136,
+    y: 107 - clamp(z, -1.08, 1.08) * 74,
+    scale: 1,
+  });
+  const projectRoom = (x, y) => ({
+    fx: 0,
+    fy: 0,
+    x: 180 + clamp(x, -1.08, 1.08) * 130,
+    y: 110 - clamp(y, -1.08, 1.08) * 74,
+    scale: 1,
+  });
+  const project = (x, y, z) => liveView === "iso" ? projectIso(x, y, z) : (liveView === "room" ? projectRoom(x, y) : projectFront(x, z));
+
+  const isActive = !!(resp && resp.active);
   const edges = (resp && resp.edges) || {};
+  const top = Array.isArray(edges.top) ? edges.top : [];
+  const bot = Array.isArray(edges.bottom) ? edges.bottom : [];
+  const left = Array.isArray(edges.left) ? edges.left : [];
+  const right = Array.isArray(edges.right) ? edges.right : [];
+  const hasEdges = isActive && (top.length > 0 || bot.length > 0 || left.length > 0 || right.length > 0);
+  const leftAvg = avgRgb(left.length ? left : top);
+  const rightAvg = avgRgb(right.length ? right : bot);
+  const screenStart = hasEdges ? blendOver([13, 16, 24], leftAvg, 0.16) : "#0d1018";
+  const screenEnd = hasEdges ? blendOver([10, 12, 18], rightAvg, 0.16) : "#0a0c12";
+
   const channels = Array.isArray(resp && resp.channels) ? resp.channels : [];
   const identifying = resp && resp.identifying ? String(resp.identifying) : null;
-  const parts = [];
 
-  const drawEdge = (arr, horiz, reverse, x0, y0, len, thickness) => {
-    if (!Array.isArray(arr) || !arr.length) return;
-    const n = arr.length;
-    const seg = len / n;
-    for (let i = 0; i < n; i++) {
-      const idx = reverse ? (n - 1 - i) : i;
-      const col = rgbCss(arr[idx]);
-      if (horiz) {
-        parts.push(`<rect x="${(x0 + i * seg).toFixed(1)}" y="${y0.toFixed(1)}" width="${(seg + 0.6).toFixed(1)}" height="${thickness}" rx="2" fill="${col}"/>`);
-      } else {
-        parts.push(`<rect x="${x0.toFixed(1)}" y="${(y0 + i * seg).toFixed(1)}" width="${thickness}" height="${(seg + 0.6).toFixed(1)}" rx="2" fill="${col}"/>`);
+  // Group channels by verbatim light name so multi-segment Gradient strips become one continuous ribbon
+  const groupMap = new Map();
+  const groups = [];
+  liveChannelNames = [];
+  channels.forEach(ch => {
+    if (!ch || typeof ch !== "object") return;
+    const name = String(ch.name ?? "");
+    const xRaw = Number.isFinite(Number(ch.x)) ? Number(ch.x) : 0;
+    const yVal = Number.isFinite(Number(ch.y)) ? Number(ch.y) : 1;
+    const zRaw = Number.isFinite(Number(ch.z)) ? Number(ch.z) : 0;
+    const pt = {
+      id: ch.id,
+      x: xRaw,
+      y: yVal,
+      z: zRaw,
+      rgb: rgbTriplet(ch.rgb),
+      p: project(xRaw, yVal, zRaw),
+    };
+    let g = groupMap.get(name);
+    if (!g) {
+      const gIdx = groups.length;
+      const muted = !!(S.lights && S.lights[name] && S.lights[name].enabled === false);
+      const isId = identifying !== null && identifying === name;
+      g = { gIdx, name, muted, isId, pts: [] };
+      groupMap.set(name, g);
+      groups.push(g);
+      liveChannelNames[gIdx] = name;
+    }
+    g.pts.push(pt);
+  });
+
+  const stripDefs = [];
+  groups.forEach(g => {
+    if (g.pts.length >= 2) {
+      g.pts.sort((a, b) => {
+        const ai = Number(a.id), bi = Number(b.id);
+        return (Number.isFinite(ai) && Number.isFinite(bi) && ai !== bi) ? (ai - bi) : (a.x - b.x);
+      });
+      const first = g.pts[0].p;
+      const last = g.pts[g.pts.length - 1].p;
+      const samePt = Math.abs(last.x - first.x) < 1 && Math.abs(last.y - first.y) < 1;
+      g.stripSolid = samePt ? rgbCss(avgRgb(g.pts.map(pt => pt.rgb))) : null;
+      if (!samePt) {
+        stripDefs.push(
+          `<linearGradient id="live-strip-${g.gIdx}" gradientUnits="userSpaceOnUse" x1="${first.x.toFixed(1)}" y1="${first.y.toFixed(1)}" x2="${last.x.toFixed(1)}" y2="${last.y.toFixed(1)}">` +
+          gradStops(g.pts.map(pt => pt.rgb)) +
+          `</linearGradient>`
+        );
       }
     }
-  };
+    g.avgFy = g.pts.reduce((s, pt) => s + pt.p.fy, 0) / Math.max(1, g.pts.length);
+  });
 
-  if (liveView === "room") {
-    // Top-down room floorplan matching the Philips Hue app (y = +1 TV wall, y = -1 sofa)
-    parts.push(`<rect x="20" y="18" width="280" height="180" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="1.5"/>`);
-    parts.push(`<line x1="160" y1="22" x2="160" y2="194" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
-    parts.push(`<line x1="24" y1="108" x2="296" y2="108" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
-    // TV bar + Ambilight glow along top wall (y = +1)
-    drawEdge(edges.top, true, false, 98, 22, 124, 5);
-    drawEdge(edges.left, true, false, 88, 28, 12, 4);
-    drawEdge(edges.right, true, false, 220, 28, 12, 4);
-    parts.push(`<rect x="98" y="28" width="124" height="10" rx="3" fill="#18181f" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.4"/>`);
-    parts.push(`<text x="160" y="50" text-anchor="middle" font-size="8.5" fill="currentColor" opacity="0.5">${T("Mur TV", "TV wall")}</text>`);
-    // Sofa silhouette at bottom wall (y = -1)
-    parts.push(`<rect x="98" y="170" width="124" height="18" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.2"/>`);
-    parts.push(`<text x="160" y="182" text-anchor="middle" font-size="8.5" fill="currentColor" opacity="0.5">${T("Canapé", "Sofa")}</text>`);
-    parts.push(`<text x="27" y="111" text-anchor="start" font-size="8" fill="currentColor" opacity="0.38">${T("G", "L")}</text>`);
-    parts.push(`<text x="293" y="111" text-anchor="end" font-size="8" fill="currentColor" opacity="0.38">${T("D", "R")}</text>`);
+  const defs = `<defs>
+    <filter id="live-blur-tv" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="${isActive ? 15 : 4}"/></filter>
+    <filter id="live-blur-sm" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="6"/></filter>
+    <filter id="live-blur-orb" x="-120%" y="-120%" width="340%" height="340%"><feGaussianBlur stdDeviation="11"/></filter>
+    <linearGradient id="live-g-top" x1="0%" y1="0%" x2="100%" y2="0%">${gradStops(top)}</linearGradient>
+    <linearGradient id="live-g-bot" x1="0%" y1="0%" x2="100%" y2="0%">${gradStops(bot)}</linearGradient>
+    <linearGradient id="live-g-left" x1="0%" y1="100%" x2="0%" y2="0%">${gradStops(left)}</linearGradient>
+    <linearGradient id="live-g-right" x1="0%" y1="100%" x2="0%" y2="0%">${gradStops(right)}</linearGradient>
+    <linearGradient id="live-screen" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${screenStart}"/><stop offset="100%" stop-color="${screenEnd}"/></linearGradient>
+    <linearGradient id="live-sheen" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.11"/><stop offset="45%" stop-color="#ffffff" stop-opacity="0.02"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="live-floor" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.048"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0.008"/></linearGradient>
+    ${stripDefs.join("")}
+  </defs>`;
+
+  const parts = [defs];
+
+  if (liveView === "iso") {
+    // 2.5D architectural room (back wall + perspective floor + subtle foreground sofa)
+    parts.push(`<rect x="52" y="24" width="256" height="108" fill="rgba(255,255,255,0.022)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>`);
+    parts.push(`<polygon points="52,132 308,132 344,198 16,198" fill="url(#live-floor)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>`);
+    parts.push(`<line x1="52" y1="24" x2="16" y2="12" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`);
+    parts.push(`<line x1="308" y1="24" x2="344" y2="12" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`);
+    parts.push(`<line x1="180" y1="132" x2="180" y2="198" stroke="rgba(255,255,255,0.045)" stroke-dasharray="2 4"/>`);
+    parts.push(`<line x1="36" y1="162" x2="324" y2="162" stroke="rgba(255,255,255,0.045)" stroke-dasharray="2 4"/>`);
+    parts.push(`<rect x="110" y="182" width="140" height="20" rx="8" fill="#171a24" fill-opacity="0.80" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>`);
+    parts.push(`<line x1="126" y1="189" x2="234" y2="189" stroke="rgba(255,255,255,0.08)" stroke-width="1.2" stroke-linecap="round"/>`);
+
+    const tvX = 118, tvY = 48, tvW = 124, tvH = 70;
+    if (hasEdges) {
+      parts.push(`<g filter="url(#live-blur-tv)" opacity="0.90">`);
+      if (top.length) parts.push(`<rect x="${tvX - 4}" y="${tvY - 7}" width="${tvW + 8}" height="12" rx="6" fill="url(#live-g-top)"/>`);
+      if (bot.length) parts.push(`<rect x="${tvX - 4}" y="${tvY + tvH - 5}" width="${tvW + 8}" height="12" rx="6" fill="url(#live-g-bot)"/>`);
+      if (left.length) parts.push(`<rect x="${tvX - 7}" y="${tvY - 2}" width="12" height="${tvH + 4}" rx="6" fill="url(#live-g-left)"/>`);
+      if (right.length) parts.push(`<rect x="${tvX + tvW - 5}" y="${tvY - 2}" width="12" height="${tvH + 4}" rx="6" fill="url(#live-g-right)"/>`);
+      parts.push(`</g>`);
+    }
+    parts.push(`<rect x="110" y="129" width="140" height="5" rx="2.5" fill="rgba(255,255,255,0.07)"/>`);
+    parts.push(`<rect x="${tvX}" y="${tvY}" width="${tvW}" height="${tvH}" rx="4.5" fill="url(#live-screen)" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>`);
+    parts.push(`<polygon points="${tvX + 2},${tvY + 2} ${tvX + tvW * 0.56},${tvY + 2} ${tvX + tvW * 0.30},${tvY + tvH - 2} ${tvX + 2},${tvY + tvH - 2}" fill="url(#live-sheen)"/>`);
+    if (!isActive) parts.push(`<circle cx="${tvX + tvW / 2}" cy="${tvY + tvH - 4.5}" r="1.4" fill="rgba(255,255,255,0.45)"/>`);
+  } else if (liveView === "room") {
+    parts.push(`<rect x="28" y="18" width="304" height="184" rx="14" fill="rgba(255,255,255,0.018)" stroke="rgba(255,255,255,0.10)" stroke-width="1.1"/>`);
+    parts.push(`<line x1="180" y1="24" x2="180" y2="196" stroke="rgba(255,255,255,0.045)" stroke-dasharray="2 4"/>`);
+    parts.push(`<line x1="34" y1="110" x2="326" y2="110" stroke="rgba(255,255,255,0.045)" stroke-dasharray="2 4"/>`);
+    if (hasEdges) {
+      parts.push(`<g filter="url(#live-blur-tv)" opacity="0.82">`);
+      if (top.length) parts.push(`<rect x="114" y="18" width="132" height="14" rx="7" fill="url(#live-g-top)"/>`);
+      if (left.length) parts.push(`<circle cx="114" cy="27" r="10" fill="${rgbCss(leftAvg)}"/>`);
+      if (right.length) parts.push(`<circle cx="246" cy="27" r="10" fill="${rgbCss(rightAvg)}"/>`);
+      parts.push(`</g>`);
+    }
+    parts.push(`<rect x="116" y="27" width="128" height="8" rx="3" fill="#171b26" stroke="rgba(255,255,255,0.32)" stroke-width="1.2"/>`);
+    parts.push(`<rect x="112" y="172" width="136" height="20" rx="8" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>`);
+    parts.push(`<text x="180" y="185" text-anchor="middle" font-size="9" fill="rgba(255,255,255,0.45)">${T("Canapé", "Sofa")}</text>`);
   } else {
-    // Front TV wall view (x = left/right, z = height)
-    const tvX = 96, tvY = 68, tvW = 128, tvH = 72;
-    parts.push(`<rect x="14" y="14" width="292" height="184" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="1.2"/>`);
-    parts.push(`<line x1="160" y1="18" x2="160" y2="194" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
-    parts.push(`<line x1="18" y1="104" x2="302" y2="104" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 4"/>`);
-    drawEdge(edges.top, true, false, tvX, tvY - 10, tvW, 6.5);
-    drawEdge(edges.bottom, true, false, tvX, tvY + tvH + 3.5, tvW, 6.5);
-    // edges.left/right are bottom->top; SVG y increases downward so draw top->bottom with reverse=true
-    drawEdge(edges.left, false, true, tvX - 10, tvY, tvH, 6.5);
-    drawEdge(edges.right, false, true, tvX + tvW + 3.5, tvY, tvH, 6.5);
-    // TV bezel + subtle stand foot
-    parts.push(`<rect x="${tvX}" y="${tvY}" width="${tvW}" height="${tvH}" rx="7" fill="#18181f" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.8"/>`);
-    parts.push(`<line x1="138" y1="${tvY + tvH + 12}" x2="182" y2="${tvY + tvH + 12}" stroke="currentColor" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round"/>`);
-    parts.push(`<text x="${tvX + tvW / 2}" y="${tvY + tvH / 2 + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="#f5f5f7" opacity="0.72">TV</text>`);
-    parts.push(`<text x="160" y="25" text-anchor="middle" font-size="8" fill="currentColor" opacity="0.38">${T("Plafond", "Ceiling")}</text>`);
-    parts.push(`<text x="160" y="192" text-anchor="middle" font-size="8" fill="currentColor" opacity="0.38">${T("Sol", "Floor")}</text>`);
+    const tvX = 108, tvY = 66, tvW = 144, tvH = 81;
+    parts.push(`<rect x="20" y="16" width="320" height="188" rx="14" fill="rgba(255,255,255,0.014)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>`);
+    if (hasEdges) {
+      parts.push(`<g filter="url(#live-blur-tv)" opacity="0.92">`);
+      if (top.length) parts.push(`<rect x="${tvX - 4}" y="${tvY - 9}" width="${tvW + 8}" height="14" rx="7" fill="url(#live-g-top)"/>`);
+      if (bot.length) parts.push(`<rect x="${tvX - 4}" y="${tvY + tvH - 5}" width="${tvW + 8}" height="14" rx="7" fill="url(#live-g-bot)"/>`);
+      if (left.length) parts.push(`<rect x="${tvX - 9}" y="${tvY - 2}" width="14" height="${tvH + 4}" rx="7" fill="url(#live-g-left)"/>`);
+      if (right.length) parts.push(`<rect x="${tvX + tvW - 5}" y="${tvY - 2}" width="14" height="${tvH + 4}" rx="7" fill="url(#live-g-right)"/>`);
+      parts.push(`</g>`);
+    }
+    parts.push(`<rect x="${tvX}" y="${tvY}" width="${tvW}" height="${tvH}" rx="5" fill="url(#live-screen)" stroke="rgba(255,255,255,0.30)" stroke-width="1.25"/>`);
+    parts.push(`<polygon points="${tvX + 2},${tvY + 2} ${tvX + tvW * 0.56},${tvY + 2} ${tvX + tvW * 0.30},${tvY + tvH - 2} ${tvX + 2},${tvY + tvH - 2}" fill="url(#live-sheen)"/>`);
+    parts.push(`<line x1="154" y1="${tvY + tvH + 8}" x2="206" y2="${tvY + tvH + 8}" stroke="rgba(255,255,255,0.28)" stroke-width="2" stroke-linecap="round"/>`);
+    if (!isActive) parts.push(`<circle cx="${tvX + tvW / 2}" cy="${tvY + tvH - 5}" r="1.5" fill="rgba(255,255,255,0.45)"/>`);
   }
 
-  liveChannelNames = [];
+  const ordered = liveView === "iso" ? groups.slice().sort((a, b) => a.avgFy - b.avgFy) : groups;
   let hasDepthLight = false;
-  channels.forEach((ch, idx) => {
-    const name = String(ch.name ?? "");
-    liveChannelNames[idx] = name;
-    const xRaw = Math.max(-1.08, Math.min(1.08, Number(ch.x) || 0));
-    const yVal = Number.isFinite(Number(ch.y)) ? Number(ch.y) : 1;
-    const yRaw = Math.max(-1.08, Math.min(1.08, yVal));
-    const zRaw = Math.max(-1.08, Math.min(1.08, Number(ch.z) || 0));
-    const cxNum = liveView === "room" ? (160 + xRaw * 122) : (160 + xRaw * 124);
-    const cyNum = liveView === "room" ? (108 - yRaw * 74) : (104 - zRaw * 72);
-    const cx = cxNum.toFixed(1);
-    const cy = cyNum.toFixed(1);
-    const col = rgbCss(ch.rgb);
-    const isId = identifying !== null && identifying === name;
-    const isRoomSide = liveView === "front" && yVal < 0.3;
-    if (isRoomSide) hasDepthLight = true;
-    const anchor = cxNum < 62 ? "start" : (cxNum > 258 ? "end" : "middle");
-    const labelX = anchor === "start" ? (cxNum - 8).toFixed(1) : (anchor === "end" ? (cxNum + 8).toFixed(1) : cx);
-    const labelY = cyNum > 176 ? (cyNum - 13).toFixed(1) : (cyNum + 20).toFixed(1);
-    const label = esc(name);
-    const shortLabel = esc(name.trim().slice(0, 14) || `#${ch.id}`);
-    parts.push(`<g class="live-ch" data-live-idx="${idx}" role="button" tabindex="0" aria-label="${T("Identifier", "Identify")} ${label}">` +
-      (isId ? `<circle class="ring" cx="${cx}" cy="${cy}" r="11" fill="none" stroke="#fff" stroke-width="2.5"/>` : "") +
-      `<circle cx="${cx}" cy="${cy}" r="13.5" fill="${col}" fill-opacity="0.24"/>` +
-      (isRoomSide ? `<circle cx="${cx}" cy="${cy}" r="11.5" fill="none" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.1" stroke-dasharray="2.5 2"/>` : "") +
-      `<circle cx="${cx}" cy="${cy}" r="8.5" fill="${col}" stroke="${isId ? "#ffffff" : "rgba(0,0,0,.48)"}" stroke-width="${isId ? "2.5" : "1.4"}"/>` +
-      `<text x="${labelX}" y="${labelY}" text-anchor="${anchor}" font-size="8.2" fill="currentColor" opacity="0.82">${shortLabel}</text>` +
-      `<title>${label}</title></g>`);
+
+  ordered.forEach(g => {
+    const label = esc(g.name);
+    const aria = `${T("Identifier", "Identify")} ${label}`;
+    if (g.pts.length >= 2) {
+      const polyPts = g.pts.map(pt => `${pt.p.x.toFixed(1)},${pt.p.y.toFixed(1)}`).join(" ");
+      if (liveView === "iso") {
+        [g.pts[0], g.pts[g.pts.length - 1]].forEach(pt => {
+          parts.push(`<line x1="${pt.p.fx.toFixed(1)}" y1="${pt.p.fy.toFixed(1)}" x2="${pt.p.x.toFixed(1)}" y2="${pt.p.y.toFixed(1)}" stroke="rgba(255,255,255,0.18)" stroke-width="0.9" stroke-dasharray="2 2"/>`);
+          parts.push(`<circle cx="${pt.p.fx.toFixed(1)}" cy="${pt.p.fy.toFixed(1)}" r="1.6" fill="rgba(255,255,255,0.42)"/>`);
+        });
+      }
+      const strokePaint = g.isId ? "#ffffff" : ((!isActive || g.muted) ? "#363b4a" : (g.stripSolid || `url(#live-strip-${g.gIdx})`));
+      parts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
+        (isActive && !g.muted ? `<polyline points="${polyPts}" fill="none" stroke="${strokePaint}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity="0.85" filter="url(#live-blur-sm)"/>` : "") +
+        `<polyline points="${polyPts}" fill="none" stroke="${strokePaint}" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"${g.muted ? ` stroke-dasharray="4 3" opacity="0.72"` : ""}/>` +
+        `<polyline points="${polyPts}" fill="none" stroke="rgba(0,0,0,0)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<title>${label}</title></g>`);
+    } else {
+      const pt = g.pts[0];
+      const p = pt.p;
+      const cx = p.x.toFixed(1);
+      const cy = p.y.toFixed(1);
+      const liveCol = rgbCss(pt.rgb);
+      const fillCol = (!isActive || g.muted) ? "#363b4a" : liveCol;
+      const isRoomSide = liveView === "front" && pt.y < 0.3;
+      if (isRoomSide) hasDepthLight = true;
+      const orbR = (liveView === "iso" ? 7.4 * p.scale : 8).toFixed(1);
+      const glowR = (18 * p.scale).toFixed(1);
+
+      if (liveView === "iso") {
+        parts.push(`<line x1="${p.fx.toFixed(1)}" y1="${p.fy.toFixed(1)}" x2="${cx}" y2="${cy}" stroke="rgba(255,255,255,0.22)" stroke-width="1" stroke-dasharray="2 2"/>`);
+        parts.push(`<ellipse cx="${p.fx.toFixed(1)}" cy="${p.fy.toFixed(1)}" rx="6.5" ry="2.6" fill="${(!isActive || g.muted) ? "rgba(255,255,255,0.12)" : liveCol}" opacity="${(!isActive || g.muted) ? 0.45 : 0.44}"/>`);
+        parts.push(`<circle cx="${p.fx.toFixed(1)}" cy="${p.fy.toFixed(1)}" r="1.8" fill="rgba(255,255,255,0.45)"/>`);
+      }
+
+      parts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
+        (g.isId ? `<circle class="ring" cx="${cx}" cy="${cy}" r="10" fill="none" stroke="#fff" stroke-width="2.2"/>` : "") +
+        (isActive && !g.muted ? `<circle cx="${cx}" cy="${cy}" r="${glowR}" fill="${liveCol}" opacity="0.48" filter="url(#live-blur-orb)"/>` : "") +
+        (isRoomSide ? `<circle cx="${cx}" cy="${cy}" r="11.5" fill="none" stroke="rgba(255,255,255,0.34)" stroke-width="1" stroke-dasharray="2.5 2"/>` : "") +
+        `<circle class="orb-core" cx="${cx}" cy="${cy}" r="${orbR}" fill="${fillCol}" stroke="${g.isId ? "#ffffff" : "rgba(255,255,255,0.58)"}" stroke-width="${g.isId ? 2.1 : 1.15}"/>` +
+        (g.muted ? `<line x1="${(p.x - 4.4).toFixed(1)}" y1="${(p.y + 4.4).toFixed(1)}" x2="${(p.x + 4.4).toFixed(1)}" y2="${(p.y - 4.4).toFixed(1)}" stroke="rgba(255,255,255,0.72)" stroke-width="1.3" stroke-linecap="round"/>` : "") +
+        `<title>${label}</title></g>`);
+    }
   });
 
   svg.innerHTML = parts.join("");
-  svg.querySelectorAll("g[data-live-idx]").forEach(el => {
-    const trigger = () => {
-      const idx = Number(el.dataset.liveIdx);
-      const name = liveChannelNames[idx];
-      if (name) identifyLight(name, null, "live-fb");
-    };
-    el.addEventListener("click", trigger);
-    el.addEventListener("keydown", e => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); trigger(); }
+
+  if (pillsEl) {
+    pillsEl.innerHTML = groups.map(g => {
+      const isStrip = g.pts.length >= 2;
+      const avg = avgRgb(g.pts.map(pt => pt.rgb));
+      const baseCol = (!isActive || g.muted) ? "#5a6072" : rgbCss(avg);
+      const swatchBg = (isStrip && isActive && !g.muted)
+        ? `linear-gradient(90deg,${g.pts.map(pt => rgbCss(pt.rgb)).join(",")})`
+        : baseCol;
+      const swatchGlow = (isActive && !g.muted) ? baseCol : "transparent";
+      const displayLabel = esc(g.name.trim() || `#${g.pts[0].id}`);
+      const cls = `live-pill${g.muted ? " off" : ""}${g.isId ? " id" : ""}`;
+      return `<button type="button" class="${cls}" data-live-idx="${g.gIdx}" title="${esc(g.name)}"><i class="sw${isStrip ? " strip" : ""}" style="background:${swatchBg};color:${swatchGlow}"></i><span>${displayLabel}</span></button>`;
+    }).join("");
+  }
+
+  const bindIdentify = root => {
+    if (!root) return;
+    root.querySelectorAll("[data-live-idx]").forEach(el => {
+      const trigger = () => {
+        const idx = Number(el.dataset.liveIdx);
+        const name = liveChannelNames[idx];
+        if (name) identifyLight(name, null, "live-fb");
+      };
+      el.addEventListener("click", trigger);
+      el.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); trigger(); }
+      });
     });
-  });
+  };
+  bindIdentify(svg);
+  bindIdentify(pillsEl);
+
   if (meta) {
-    if (resp && resp.active) {
-      const base = T(`${channels.length} canal(aux) Hue actif(s) en direct`, `${channels.length} live Hue channel(s)`);
+    if (isActive) {
+      const base = T(`${groups.length} lampe(s) · ${channels.length} canal(aux) Hue en direct`, `${groups.length} light(s) · ${channels.length} live Hue channel(s)`);
       const note = hasDepthLight ? T(" · cercle pointillé = éloigné du mur TV", " · dashed ring = away from TV wall") : "";
       meta.textContent = base + note;
     } else if (resp && resp.status === "WAITING") {
@@ -989,12 +1182,16 @@ const screens = {
     <details id="live-det"><summary>${T("Aperçu en direct (TV & Hue)", "Live preview (TV & Hue)")}</summary>
       <div class="det-body live-box">
         <div class="seg" id="liveView" style="margin-bottom:10px">
-          <button type="button" data-v="front" class="${liveView === "front" ? "on" : ""}">${T("Face (TV)", "Front (TV)")}</button>
-          <button type="button" data-v="room" class="${liveView === "room" ? "on" : ""}">${T("Pièce (dessus)", "Room (top)")}</button>
+          <button type="button" data-v="iso" class="${liveView === "iso" ? "on" : ""}">${T("Pièce 2.5D", "Room 2.5D")}</button>
+          <button type="button" data-v="front" class="${liveView === "front" ? "on" : ""}">${T("Face", "Front")}</button>
+          <button type="button" data-v="room" class="${liveView === "room" ? "on" : ""}">${T("Dessus", "Top")}</button>
         </div>
-        <svg id="live-svg" class="live-svg" width="320" height="216" viewBox="0 0 320 216" role="img" aria-label="${T("Schéma en direct des bords Ambilight et des lampes Hue", "Live diagram of Ambilight edges and Hue lights")}"></svg>
+        <div class="live-stage">
+          <svg id="live-svg" class="live-svg" width="360" height="220" viewBox="0 0 360 220" role="img" aria-label="${T("Schéma en direct des bords Ambilight et des lampes Hue en perspective 2.5D", "Live 2.5D room diagram of Ambilight edges and Hue lights")}"></svg>
+        </div>
+        <div id="live-pills" class="live-pills"></div>
         <p id="live-meta" class="muted" style="font-size:13px;margin:8px 0 2px">${T("Ouvrez pour afficher les couleurs en direct…", "Open to display live colours…")}</p>
-        <p class="muted" style="font-size:12px;margin:0">${T("Positions issues de votre espace Hue. Touchez une lampe pour la faire clignoter.", "Positions come from your Hue area. Tap a light to flash it.")}</p>
+        <p class="muted" style="font-size:12px;margin:0">${T("Positions lues directement depuis votre espace Philips Hue (ajustables dans l'app Hue). Touchez une lampe ou une pastille pour la faire clignoter.", "Positions read directly from your Philips Hue area (adjustable in the Hue app). Tap a light or pill to flash it.")}</p>
         <div id="live-fb" class="fb" role="status"></div>
       </div>
     </details>
@@ -1262,7 +1459,7 @@ const screens = {
       }
     });
     document.querySelectorAll("#liveView button").forEach(b => b.onclick = () => {
-      liveView = b.dataset.v === "room" ? "room" : "front";
+      liveView = (b.dataset.v === "front" || b.dataset.v === "room") ? b.dataset.v : "iso";
       document.querySelectorAll("#liveView button").forEach(x => x.classList.toggle("on", x === b));
       if (lastLive) renderLiveVisualizer(lastLive);
     });

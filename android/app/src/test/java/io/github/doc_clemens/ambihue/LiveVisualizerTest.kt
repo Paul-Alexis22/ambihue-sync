@@ -223,6 +223,178 @@ class LiveVisualizerTest {
         assertTrue("Unexpected concurrency errors: $errors", errors.isEmpty())
     }
 
+    @Test
+    fun detectLayoutChangeDistinguishesNoopMoveAndTopologyChange() {
+        val base = mapOf(
+            0 to LiveVisualizer.ChannelPos(-0.6f, 0.9f, 0.2f),
+            1 to LiveVisualizer.ChannelPos(0.6f, 0.9f, 0.2f),
+        )
+        assertEquals(LiveVisualizer.LayoutChange.NONE, LiveVisualizer.detectLayoutChange(emptyMap(), emptyMap()))
+        assertEquals(LiveVisualizer.LayoutChange.TOPOLOGY_CHANGED, LiveVisualizer.detectLayoutChange(emptyMap(), base))
+        assertEquals(LiveVisualizer.LayoutChange.NONE, LiveVisualizer.detectLayoutChange(base, base))
+
+        // Sub-epsilon jitter ignored
+        val jitter = mapOf(
+            0 to LiveVisualizer.ChannelPos(-0.601f, 0.901f, 0.199f),
+            1 to LiveVisualizer.ChannelPos(0.6f, 0.9f, 0.2f),
+        )
+        assertEquals(LiveVisualizer.LayoutChange.NONE, LiveVisualizer.detectLayoutChange(base, jitter))
+
+        // Move on x only, y only, z only -> MOVED
+        val moveX = mapOf(0 to LiveVisualizer.ChannelPos(-0.2f, 0.9f, 0.2f), 1 to base[1]!!)
+        val moveY = mapOf(0 to LiveVisualizer.ChannelPos(-0.6f, 0.1f, 0.2f), 1 to base[1]!!)
+        val moveZ = mapOf(0 to LiveVisualizer.ChannelPos(-0.6f, 0.9f, -0.4f), 1 to base[1]!!)
+        assertEquals(LiveVisualizer.LayoutChange.MOVED, LiveVisualizer.detectLayoutChange(base, moveX))
+        assertEquals(LiveVisualizer.LayoutChange.MOVED, LiveVisualizer.detectLayoutChange(base, moveY))
+        assertEquals(LiveVisualizer.LayoutChange.MOVED, LiveVisualizer.detectLayoutChange(base, moveZ))
+
+        // Added, removed, or swapped channel id -> TOPOLOGY_CHANGED
+        val added = base + (2 to LiveVisualizer.ChannelPos(0f, -0.5f, 0f))
+        val removed = mapOf(0 to base[0]!!)
+        val swappedId = mapOf(0 to base[0]!!, 9 to base[1]!!)
+        assertEquals(LiveVisualizer.LayoutChange.TOPOLOGY_CHANGED, LiveVisualizer.detectLayoutChange(base, added))
+        assertEquals(LiveVisualizer.LayoutChange.TOPOLOGY_CHANGED, LiveVisualizer.detectLayoutChange(base, removed))
+        assertEquals(LiveVisualizer.LayoutChange.TOPOLOGY_CHANGED, LiveVisualizer.detectLayoutChange(base, swappedId))
+    }
+
+    @Test
+    fun movingBulbUpdatesBothVisualizerCoordinatesAndMapperColors() {
+        val viz = LiveVisualizer(nanoClock = { 0L }, wallClockMs = { 1000L })
+        val topo = JSONObject().put("left", 3).put("top", 3).put("right", 3).put("bottom", 3)
+        val names = mapOf(1 to "Mur TV amp droite ")
+        val cols = buildMap<Zone, FloatArray> {
+            for (i in 0 until 3) {
+                put("left" to i, floatArrayOf(1f, 0f, 0f))   // pure red on left edge
+                put("right" to i, floatArrayOf(0f, 0f, 1f))  // pure blue on right edge
+                put("top" to i, floatArrayOf(0f, 0f, 0f))
+                put("bottom" to i, floatArrayOf(0f, 0f, 0f))
+            }
+        }
+
+        val initialChannels = JSONArray().put(
+            JSONObject().put("channel_id", 1).put("position", JSONObject().put("x", -1.0).put("y", 0.9).put("z", 0.0))
+        )
+        val posBefore = LiveVisualizer.extractChannelPositions(initialChannels)
+        val mapperBefore = Mapper(topo, initialChannels, names, JSONObject(), tvWidthCm = 144)
+        val mappedBefore = mapperBefore.map(cols)
+        assertTrue("Expected red-dominant color on left edge", mappedBefore[1]!![0] > mappedBefore[1]!![2] + 0.5f)
+        viz.update(cols, posBefore, mappedBefore, names)
+        val chBefore = viz.toJson("SYNCING").getJSONArray("channels").getJSONObject(0)
+        assertEquals("Mur TV amp droite ", chBefore.getString("name"))
+        assertEquals(-1.0, chBefore.getDouble("x"), 1e-4)
+        assertEquals(0.9, chBefore.getDouble("y"), 1e-4)
+        assertEquals(0.0, chBefore.getDouble("z"), 1e-4)
+
+        // Move the exact same channel across the room to the right/sofa
+        val movedChannels = JSONArray().put(
+            JSONObject().put("channel_id", 1).put("position", JSONObject().put("x", 1.0).put("y", -0.8).put("z", 0.5))
+        )
+        val posAfter = LiveVisualizer.extractChannelPositions(movedChannels)
+        assertEquals(LiveVisualizer.LayoutChange.MOVED, LiveVisualizer.detectLayoutChange(posBefore, posAfter))
+        val mapperAfter = Mapper(topo, movedChannels, names, JSONObject(), tvWidthCm = 144)
+        val mappedAfter = mapperAfter.map(cols)
+        assertTrue("Expected blue-dominant color after move to right edge", mappedAfter[1]!![2] > mappedAfter[1]!![0] + 0.5f)
+        viz.update(cols, posAfter, mappedAfter, names)
+        val chAfter = viz.toJson("SYNCING").getJSONArray("channels").getJSONObject(0)
+        assertEquals("Mur TV amp droite ", chAfter.getString("name"))
+        assertEquals(1.0, chAfter.getDouble("x"), 1e-4)
+        assertEquals(-0.8, chAfter.getDouble("y"), 1e-4)
+        assertEquals(0.5, chAfter.getDouble("z"), 1e-4)
+    }
+
+    @Test
+    fun hueAreaFetchTracksLiveBulbMovesAdditionsAndRejectsUnsafeIds() {
+        val responseBody = java.util.concurrent.atomic.AtomicReference("")
+        val responseCode = java.util.concurrent.atomic.AtomicInteger(200)
+        val hitCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val alive = java.util.concurrent.atomic.AtomicBoolean(true)
+        val thread = Thread {
+            while (alive.get()) {
+                val sock = try { server.accept() } catch (_: Exception) { break }
+                try {
+                    sock.soTimeout = 2000
+                    val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
+                    val reqLine = reader.readLine() ?: continue
+                    while (true) {
+                        val h = reader.readLine()
+                        if (h.isNullOrEmpty()) break
+                    }
+                    hitCount.incrementAndGet()
+                    val code = responseCode.get()
+                    val body = if (reqLine.contains("/clip/v2/resource/entertainment_configuration/area-1 ")) {
+                        responseBody.get()
+                    } else {
+                        """{"data":[]}"""
+                    }
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    val out = sock.getOutputStream()
+                    out.write("HTTP/1.1 $code OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                    out.write(bytes)
+                    out.flush()
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val hue = Hue("127.0.0.1", appKey = "test-key", port = server.localPort, scheme = "http")
+
+            // 1. Initial layout (2 bulbs)
+            responseBody.set("""{"data":[{"id":"area-1","metadata":{"name":"Salon"},"channels":[
+                {"channel_id":0,"position":{"x":-0.64,"y":0.9,"z":0.22}},
+                {"channel_id":1,"position":{"x":0.64,"y":0.9,"z":0.22}}
+            ]}]}""")
+            val a1 = hue.area("area-1")!!
+            assertEquals("area-1", a1.id)
+            assertEquals("Salon", a1.name)
+            val p1 = LiveVisualizer.extractChannelPositions(a1.channels)
+            assertEquals(2, p1.size)
+            assertEquals(-0.64f, p1[0]!!.x, 1e-4f)
+
+            // 2. Move bulb 0 across the room -> detected as MOVED
+            responseBody.set("""{"data":[{"id":"area-1","metadata":{"name":"Salon"},"channels":[
+                {"channel_id":0,"position":{"x":0.75,"y":-0.7,"z":-0.3}},
+                {"channel_id":1,"position":{"x":0.64,"y":0.9,"z":0.22}}
+            ]}]}""")
+            val p2 = LiveVisualizer.extractChannelPositions(hue.area("area-1")!!.channels)
+            assertEquals(LiveVisualizer.LayoutChange.MOVED, LiveVisualizer.detectLayoutChange(p1, p2))
+            assertEquals(0.75f, p2[0]!!.x, 1e-4f)
+            assertEquals(-0.7f, p2[0]!!.y, 1e-4f)
+            assertEquals(-0.3f, p2[0]!!.z, 1e-4f)
+
+            // 3. Add bulb 2 -> detected as TOPOLOGY_CHANGED
+            responseBody.set("""{"data":[{"id":"area-1","metadata":{"name":"Salon"},"channels":[
+                {"channel_id":0,"position":{"x":0.75,"y":-0.7,"z":-0.3}},
+                {"channel_id":1,"position":{"x":0.64,"y":0.9,"z":0.22}},
+                {"channel_id":2,"position":{"x":-0.9,"y":0.1,"z":0.4}}
+            ]}]}""")
+            val p3 = LiveVisualizer.extractChannelPositions(hue.area("area-1")!!.channels)
+            assertEquals(LiveVisualizer.LayoutChange.TOPOLOGY_CHANGED, LiveVisualizer.detectLayoutChange(p2, p3))
+
+            // 4. Unsafe IDs rejected client-side without hitting the bridge
+            val hitsBeforeUnsafe = hitCount.get()
+            for (badId in listOf("", "   ", "../device", "a/b", "a?k=v", "a#x")) {
+                assertNull("Expected null for unsafe id '$badId'", hue.area(badId))
+            }
+            assertEquals(hitsBeforeUnsafe, hitCount.get())
+
+            // 5. HTTP 500 and invalid JSON fail gracefully
+            responseCode.set(500)
+            responseBody.set("boom")
+            assertNull(hue.area("area-1"))
+            responseCode.set(200)
+            responseBody.set("{not json")
+            assertNull(hue.area("area-1"))
+        } finally {
+            alive.set(false)
+            runCatching { server.close() }
+            runCatching { thread.join(1000) }
+        }
+    }
+
     private fun jsonIntList(arr: JSONArray): List<Int> =
         (0 until arr.length()).map { arr.getInt(it) }
 }

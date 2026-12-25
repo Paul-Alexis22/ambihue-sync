@@ -1,76 +1,132 @@
 # AmbiHue Sync
 
-**Your Philips Ambilight, extended to your Philips Hue lights – running right on the TV.**
+**Votre Philips Ambilight, étendu à vos lampes Philips Hue — directement depuis la TV.**
 
-AmbiHue Sync is a small Android TV app for Philips Ambilight TVs. It reads the Ambilight colours on the TV
-and streams them to the Hue lights around it. No PC, no hub, no cloud.
+AmbiHue Sync est une application légère pour téléviseurs Philips Android TV / Google TV équipés d'Ambilight.
+Elle lit les couleurs Ambilight de la TV et les diffuse en temps réel vers vos lampes Philips Hue environnantes :
+sans PC, sans boîtier supplémentaire, sans cloud.
 
-<p align="center"><img src="docs/screenshots/tv-ready.jpg" width="720" alt="TV screen: All set"></p>
+<p align="center"><img src="docs/screenshots/tv-ready.jpg" width="720" alt="Écran TV : Tout est prêt"></p>
 
-## Features
-- **Follows Ambilight.** Switch Ambilight on and your Hue lights join in. Switch it off (or the TV) and Hue
-  takes over again, restoring the scene you had before.
-- **Set up on your phone.** The TV only shows a QR code. Scan it and a step-by-step assistant, served by the TV
-  itself, walks you through everything.
-- **Uses your Hue setup.** Which lights take part and where they stand comes from an *Entertainment area* in the
-  Hue app. The only thing the app asks is your TV size, prefilled from the model number.
-- **Gradient light strips** get several colours along their length and are centred under the TV automatically.
-  Choose *Fast* (quick response, 3 segments via the entertainment stream) or *Precise* (5 colour points, slower).
-- Smooth fades, fast reaction to scene cuts, ~25 updates per second.
+## Fonctionnalités
 
-## Requirements
-- Philips Android TV / Google TV with Ambilight
-- Philips Hue Bridge (square model) with colour lights or gradient light strips
-- An Entertainment area in the Hue app (the assistant shows you how)
-- TV, bridge and phone on the same network
+- **Suit l'Ambilight automatiquement.** Allumez l'Ambilight et vos lampes Hue suivent l'image (~25 images/s, transitions douces et réactivité sur les changements de scène). Éteignez-le (ou la TV) et Hue reprend la main en restaurant votre scène précédente.
+- **Interface bilingue Français / Anglais.** Détection automatique sur la TV et sur la page web de réglage.
+- **Pilotage à la télécommande sur la TV.** 3 boutons accessibles aux flèches directement sur l'écran d'accueil : *Pause / Reprendre*, *Changer de profil* et *Renouveler le QR code* (confirmation en 2 étapes).
+- **Assistant et réglages sur téléphone.** Scannez le QR code affiché sur la TV pour configurer votre pont Hue, votre espace de divertissement et la taille du téléviseur. La page est servie localement par la TV et protégée par un jeton secret.
+- **Profils et réglages avancés.**
+  - Profils prédéfinis (*Cinéma*, *Jeux / Sport*, *Soirée douce*, *Nuit*, *Standard*) et profils personnalisés.
+  - Export et import de la configuration au format JSON.
+  - Contrôles individuels par lampe (activation et gain) et bouton **Identifier** pour faire clignoter une lampe et la repérer immédiatement.
+  - Courbe de réponse lumineuse interactive, option *Préserver les teintes* (> 100 %), plancher noir OLED avec teinte chaude et mode nuit automatique.
+- **Aperçu en direct « Salon 2.5D ».** Visualisation en temps réel de la TV, du halo Ambilight et de vos lampes placées d'après les vraies coordonnées 3D `(x, y, z)` de votre espace Philips Hue. Trois vues disponibles (*Pièce 2.5D*, *Face*, *Dessus*), bandeaux multi-segments affichés en ruban dégradé continu, indicateur des lampes désactivées et pastilles cliquables pour faire clignoter chaque lampe.
+- **Bandeaux lumineux Gradient.** Prise en charge *Rapide* (3 segments via le flux Entertainment) ou *Précis* (5 points de couleur), centrés automatiquement sous la TV.
+- **Console de diagnostic.** Mesures en direct (cadence, latence, état des lectures, journal des erreurs récentes) et copie rapide du rapport.
+- **Automatisation & raccourcis.** Point d'entrée `POST /api/toggle` avec générateur de commandes prêt à copier pour **Android**, **Home Assistant** et `curl`.
+- **Sécurité locale renforcée.** Page accessible uniquement sur le réseau local avec jeton CSPRNG renouvelable, protection SSRF, en-têtes CSP à empreinte SHA-256, Fetch Metadata, contrôle strict des méthodes et tailles de requêtes, et exclusion des sauvegardes Android automatiques.
 
-## Install
-1. On the TV, enable developer options: *Settings → System → About →* click **Build** 7 times.
-   Then turn on **USB debugging** / **Network debugging** under *Settings → System → Developer options*.
-2. Install ADB on your computer (macOS: `brew install --cask android-platform-tools`).
-3. Download `AmbiHueSync.apk` from the [latest release](../../releases/latest) and install it:
+## Prérequis
+
+- Téléviseur Philips Android TV / Google TV avec Ambilight
+- Pont Philips Hue (modèle carré) avec lampes couleur ou bandeaux Gradient
+- Un *Espace de divertissement* configuré dans l'application Philips Hue (l'assistant explique comment le créer et y placer les lampes)
+- Téléviseur, pont Hue et téléphone sur le même réseau local
+
+## Installation
+
+1. Sur la TV, activez les options développeur : *Paramètres → Système → À propos →* appuyez 7 fois sur **Numéro de build**.
+   Activez ensuite le **Débogage USB / Réseau** dans *Paramètres → Système → Options pour les développeurs*.
+2. Installez **Android Platform Tools** (`adb`) sur votre ordinateur (Windows ou Linux).
+3. Téléchargez `AmbiHueSync.apk` depuis la [dernière release](../../releases/latest) et installez-le :
    ```bash
    adb connect 192.168.1.50:5555
    adb install -r AmbiHueSync.apk
    ```
-   Use your TV's IP address and accept the prompt on the TV.
-4. Open **AmbiHue Sync** from the TV's app list.
+   Remplacez l'adresse IP par celle de votre TV et acceptez l'autorisation à l'écran.
+4. Ouvrez **AmbiHue Sync** depuis la liste des applications du téléviseur.
 
-## Setup
-The TV shows a QR code. Scan it with your phone and follow the steps.
+## Configuration initiale
 
-<p align="center"><img src="docs/screenshots/tv-welcome.jpg" width="720" alt="TV screen: Welcome, scan the QR code"></p>
+La TV affiche un QR code. Scannez-le avec votre téléphone et suivez les étapes :
 
-| Welcome | 1 · Hue Bridge | 2 · Entertainment area |
+<p align="center"><img src="docs/screenshots/tv-welcome.jpg" width="720" alt="Écran TV : Bienvenue, scannez le QR code"></p>
+
+| Bienvenue | 1 · Pont Hue | 2 · Espace de divertissement |
 |:-:|:-:|:-:|
 | <img src="docs/screenshots/phone-1-welcome.png" width="240"> | <img src="docs/screenshots/phone-2-bridge.png" width="240"> | <img src="docs/screenshots/phone-3-area.png" width="240"> |
-| What you need | Press the button on the bridge | Pick the area – with a guide for the Hue app |
+| Ce qu'il vous faut | Appuyez sur le bouton du pont | Choisissez la zone (avec guide Hue) |
 
-| 3 · Pair the TV | 4 · TV size | 5 · Try it out |
+| 3 · Appairer la TV | 4 · Taille de la TV | 5 · Essayer |
 |:-:|:-:|:-:|
 | <img src="docs/screenshots/phone-4-tv-pairing.png" width="240"> | <img src="docs/screenshots/phone-5-tv-size.png" width="240"> | <img src="docs/screenshots/phone-6-test.png" width="240"> |
-| Enter the code shown on the TV | Prefilled from the model number | Switch Ambilight on |
+| Saisissez le code affiché sur la TV | Préremplie d'après le modèle | Activez l'Ambilight |
 
-## Usage
-Just use Ambilight as usual – the Hue lights follow it while it is on.
-To change settings later, open the app on the TV and scan the same QR code.
+## Utilisation
 
-<p align="center"><img src="docs/screenshots/phone-7-settings.png" width="240" alt="Settings"></p>
+Utilisez l'Ambilight comme d'habitude : vos lampes Hue se synchronisent automatiquement.
+Pour ajuster les réglages plus tard, ouvrez l'application sur la TV et scannez le QR code (ou ajoutez la page à l'écran d'accueil de votre téléphone).
 
-Settings: sync *with Ambilight* (default), *always* or *off*, light strip *Fast* / *Precise*, brightness,
-entertainment area, TV size and re-pairing.
-The phone page is only reachable in your home network and needs the secret token from the QR code.
+<p align="center"><img src="docs/screenshots/phone-7-settings.png" width="240" alt="Réglages"></p>
 
-## Build from source
-GitHub Actions builds the APK on every push and attaches it to releases for `v*` tags.
-Locally: open `android/` in Android Studio, or run `gradle assembleRelease` with JDK 17 and the Android SDK.
+> **Astuce placement :** l'aperçu *Salon 2.5D* reprend automatiquement la position de chaque lampe configurée dans votre *Espace de divertissement* Philips Hue. Si une lampe semble légèrement décalée par rapport à la réalité, déplacez-la dans l'application Philips Hue et la nouvelle position apparaîtra immédiatement dans AmbiHue Sync.
 
-## Credits
-TV pairing scheme based on the public [Pylips](https://github.com/eslavnov/pylips) project.
+## Historique des versions
 
-## License
-MIT – see [LICENSE](LICENSE).
+### `v0.5.2`
+- **Nouvel aperçu en direct « Salon 2.5D »** : rendu en perspective sobre et lisible sur fond anthracite mat avec halo Ambilight diffus autour du téléviseur (bascule *Pièce 2.5D*, *Face*, *Dessus*).
+- **Placement fidèle des lampes** : projection 3D exacte des coordonnées Hue `(x, y, z)` par rapport au centre de la TV, avec tiges verticales et ombres au sol pour situer hauteur et profondeur.
+- **Actualisation automatique des déplacements** : lorsque l'aperçu Salon 2.5D est ouvert, un déplacement, ajout ou retrait de lampe dans l'app Philips Hue est détecté automatiquement (toutes les 3 s, sans requête en tâche de fond quand l'aperçu est fermé) et met à jour la scène 2.5D ainsi que la correspondance Ambilight sans redémarrer la synchronisation. Les positions sont aussi rechargées à chaque démarrage de session.
+- **Bandeaux Gradient en ruban continu** : les segments appartenant à un même bandeau sont affichés sous forme de ruban lumineux dégradé unique (ordonné par canal pour supporter aussi les bandeaux verticaux, latéraux ou en U).
+- **Pastilles cliquables & lampes désactivées** : pastilles couleur sous le schéma (clic pour identifier la lampe sans surcharger la scène) et indicateur visuel barré/atténué pour les lampes désactivées.
+
+### `v0.5.1`
+- Extraction complète des coordonnées 3D Hue `(x, y, z)` dans `LiveVisualizer` (profondeur `y` par défaut sur le mur TV si absente).
+- Ajout d'une vue pièce de dessus (*Pièce (dessus)*) et proportions plus réalistes autour du téléviseur.
+
+### `v0.5.0`
+- **Contrôles TV à la télécommande (D-pad)** : boutons *Pause / Reprendre*, changement rapide de profil et renouvellement du QR code avec confirmation en 2 étapes.
+- **Aperçu en direct (`GET /api/live`)** : visualisation temps réel des bords Ambilight et des canaux Hue.
+- **Identification visuelle par lampe (`POST /api/lights/identify`)** : clignotement blanc en direct via le flux Entertainment (ou secours CLIP v2 hors synchronisation).
+- **Générateur de raccourcis (`POST /api/toggle`)** : extraits prêts à l'emploi pour Android, Home Assistant et `curl`.
+
+### `v0.4.0`
+- **Sécurité renforcée** : protection SSRF (réseau local uniquement), CSP avec empreinte SHA-256 du script, vérification Fetch Metadata, contrôle strict des méthodes HTTP et tailles de requêtes/en-têtes, pool réseau borné, exclusion des sauvegardes Android, jeton CSPRNG synchronisé et retour arrière DTLS en cas d'erreur.
+- **Fiabilité & performance** : corrections de bogues, réduction des allocations dans la boucle temps réel et mise en pause propre selon le cycle de vie de l'application.
+
+### `v0.3.0`
+- **Console de diagnostic en direct** : cadence, latence, statistiques de lecture et erreurs récentes.
+- **Courbe de réponse lumineuse interactive** : aperçu visuel immédiat de l'impact du gamma, du gain et du plancher noir.
+- Option **Préserver les teintes** (au-delà de 100 % de luminosité).
+- Bouton rapide **Pause / Reprendre** dans l'interface web.
+- Support **PWA** (manifest et icône pour installation sur l'écran d'accueil) et **renouvellement du jeton QR**.
+
+### `v0.2.0`
+- **Profils (presets)** : profils intégrés et profils personnalisés (création, sélection, suppression).
+- **Export / import JSON** de la configuration complète.
+- **Contrôles par lampe** : activation individuelle et réglage de gain.
+- **Plancher noir OLED** avec option de teinte chaude.
+- **Mode nuit automatique** programmable (horaires et réductions de luminosité/blanc).
+- Ajout d'une suite complète de tests unitaires et d'intégration couvrant les cas nuls et limites.
+
+### `v0.1.0`
+- Localisation française de l'écran TV et de l'interface web.
+- Portage des réglages fins depuis le prototype.
+- Fermeture propre des connexions HTTPS Hue et garde-fous de sécurité initiaux.
+- Mise en place de l'intégration continue (tests et lint) sur la branche `feature/adaptation`.
+
+## Compiler depuis les sources
+
+GitHub Actions compile l'APK à chaque push et l'attache aux releases créées sur un tag `v*`.
+En local : ouvrez `android/` dans Android Studio, ou lancez `gradle assembleRelease` avec JDK 17 et le SDK Android.
+
+## Crédits
+
+Le protocole d'appairage TV s'appuie sur le projet public [Pylips](https://github.com/eslavnov/pylips).
+
+## Licence
+
+MIT — voir [LICENSE](LICENSE).
 
 ---
-<sub>Unofficial project, not affiliated with or endorsed by Philips, TP Vision or Signify.
-Philips, Ambilight and Hue are trademarks of their respective owners.</sub>
+<sub>Projet non officiel, non affilié à ni approuvé par Philips, TP Vision ou Signify.
+Philips, Ambilight et Hue sont des marques déposées de leurs propriétaires respectifs.</sub>
