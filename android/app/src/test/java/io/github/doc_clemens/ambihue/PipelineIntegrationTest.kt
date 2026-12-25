@@ -247,6 +247,82 @@ class PipelineIntegrationTest {
         for (c in 0..2) assertEquals(pJ[0][c], pM[0][c], eps)
     }
 
+    @Test
+    fun fullPipelineWithLiveVisualizerAndIdentifyHasZeroSideEffectWhenIdleAndPulsesTargetOnly() {
+        var nowNs = 1_000_000_000L
+        val viz = LiveVisualizer(nanoClock = { nowNs }, wallClockMs = { 55_000L })
+        val areaBytes = "area-e2e".toByteArray(Charsets.US_ASCII)
+        val pos = LiveVisualizer.extractChannelPositions(channels)
+        val mapper4 = Mapper(topo65, channels, names, JSONObject(), tvWidthCm = 144, spread = 0.45f)
+        val topo3 = JSONObject().put("left", 3).put("top", 8).put("right", 3).put("bottom", 0)
+        val mapper3 = Mapper(topo3, channels, names, JSONObject(), tvWidthCm = 144, spread = 0.45f)
+        val smoother = Smoother { nowNs }
+        val overrides = LightControl.parse(JSONObject())
+        val zones = mapOf(
+            ("left" to 1) to floatArrayOf(0f, 1f, 0f),
+            ("top" to 4) to floatArrayOf(0f, 0f, 1f),
+            ("right" to 1) to floatArrayOf(1f, 0f, 0f),
+            ("bottom" to 4) to floatArrayOf(0.5f, 0.5f, 0f),
+        )
+
+        // Idle fast path: exact same reference and byte-identical HueStream packet
+        val mapped4 = mapper4.map(zones)
+        val smoothed = smoother.step(mapped4, 0, 1.0f, 1.0f)
+        val controlled = LightControl.applyToChannels(smoothed, names, overrides)
+        val idleOut = viz.applyIdentifyOverlay(controlled, names, nowNs)
+        assertTrue(idleOut === controlled)
+        val (pktBase, lenBase) = HueStream.encodePacket(areaBytes, 7, controlled.toSortedMap())
+        val (pktIdle, lenIdle) = HueStream.encodePacket(areaBytes, 7, idleOut.toSortedMap())
+        assertEquals(lenBase, lenIdle)
+        assertTrue(pktBase.copyOf(lenBase).contentEquals(pktIdle.copyOf(lenIdle)))
+
+        // 3-sided topology also publishes cleanly when watched
+        viz.markWatched()
+        val out3 = LightControl.applyToChannels(smoother.step(mapper3.map(zones), 0, 1.0f, 1.0f), names, overrides)
+        viz.update(zones, pos, out3, names, flipRight = false, flipBottom = false, nowNs = nowNs)
+        assertTrue(viz.toJson("SYNCING").getBoolean("active"))
+
+        // Trigger identify on verbatim trailing-space name
+        viz.triggerIdentify(trailingLight, durationMs = 2_400L)
+        val onOut = viz.applyIdentifyOverlay(controlled, names, nowNs)
+        assertEquals(1f, onOut.getValue(0)[0], eps)
+        assertEquals(1f, onOut.getValue(0)[1], eps)
+        assertEquals(1f, onOut.getValue(0)[2], eps)
+        assertTrue(onOut.getValue(1) === controlled.getValue(1))
+        val (pktOn, lenOn) = HueStream.encodePacket(areaBytes, 8, onOut.toSortedMap())
+        val ch0Offset = 16 + areaBytes.size
+        assertEquals(lenBase, lenOn)
+        assertEquals(0xFF.toByte(), pktOn[ch0Offset + 1])
+        assertEquals(0xFF.toByte(), pktOn[ch0Offset + 2])
+        assertEquals(0xFF.toByte(), pktOn[ch0Offset + 3])
+        assertEquals(0xFF.toByte(), pktOn[ch0Offset + 4])
+        assertEquals(0xFF.toByte(), pktOn[ch0Offset + 5])
+        assertEquals(0xFF.toByte(), pktOn[ch0Offset + 6])
+        viz.update(zones, pos, onOut, names, flipRight = false, flipBottom = false, nowNs = nowNs)
+        val jOn = viz.toJson("SYNCING", nowNs)
+        assertEquals(trailingLight, jOn.getString("identifying"))
+        assertEquals(255, jOn.getJSONArray("channels").getJSONObject(0).getJSONArray("rgb").getInt(0))
+
+        // Half-period later -> pulse OFF (0x0000) only for target channel
+        nowNs += 450_000_000L
+        val offOut = viz.applyIdentifyOverlay(controlled, names, nowNs)
+        val (pktOff, _) = HueStream.encodePacket(areaBytes, 9, offOut.toSortedMap())
+        for (bIdx in 1..6) assertEquals(0.toByte(), pktOff[ch0Offset + bIdx])
+        viz.update(zones, pos, offOut, names, flipRight = false, flipBottom = false, nowNs = nowNs)
+        val jOff = viz.toJson("SYNCING", nowNs)
+        assertEquals(0, jOff.getJSONArray("channels").getJSONObject(0).getJSONArray("rgb").getInt(0))
+
+        // Disabled gradient strip temporarily flashes during identify and restores disabled after expiry
+        val gPts = listOf(floatArrayOf(0.2f, 0.3f, 0.4f), floatArrayOf(0.5f, 0.6f, 0.7f))
+        val (gEnActive, gPtsActive) = viz.applyIdentifyToGradient(trailingLight, false, gPts, nowNs)
+        assertTrue(gEnActive)
+        assertEquals(0f, gPtsActive[0][0], eps)
+        nowNs += 2_500_000_000L
+        val (gEnAfter, gPtsAfter) = viz.applyIdentifyToGradient(trailingLight, false, gPts, nowNs)
+        assertFalse(gEnAfter)
+        assertTrue(gPtsAfter === gPts)
+    }
+
     private fun handlePut(sock: Socket, out: MutableList<String>) {
         sock.soTimeout = 3000
         val ins = BufferedInputStream(sock.getInputStream())

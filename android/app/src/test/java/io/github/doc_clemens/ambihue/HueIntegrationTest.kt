@@ -284,4 +284,96 @@ class HueIntegrationTest {
             runCatching { server.close() }
         }
     }
+
+    @Test
+    fun identifyLightMatchesVerbatimNameAndSendsClipV2Identify() {
+        val recorded = Collections.synchronizedList(ArrayList<RecordedReq>())
+        var failIdentify = false
+        val server = ServerSocket(0)
+        thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                runCatching {
+                    sock.soTimeout = 3000
+                    val ins = BufferedInputStream(sock.getInputStream())
+                    fun readLine(): String? {
+                        val b = ByteArrayOutputStream()
+                        while (true) {
+                            val c = ins.read()
+                            if (c < 0) return if (b.size() == 0) null else b.toString("UTF-8")
+                            if (c == '\n'.code) return b.toString("UTF-8").trimEnd('\r')
+                            b.write(c)
+                        }
+                    }
+                    val reqLine = readLine() ?: return@runCatching
+                    val parts = reqLine.split(" ")
+                    val method = parts.getOrElse(0) { "GET" }
+                    val path = parts.getOrElse(1) { "/" }
+                    val headers = HashMap<String, String>()
+                    while (true) {
+                        val l = readLine() ?: break
+                        if (l.isEmpty()) break
+                        if (':' in l) headers[l.substringBefore(':').trim().lowercase()] = l.substringAfter(':').trim()
+                    }
+                    val len = headers["content-length"]?.toIntOrNull() ?: 0
+                    val buf = ByteArray(len); var r = 0
+                    while (r < len) { val n = ins.read(buf, r, len - r); if (n < 0) break; r += n }
+                    val bodyStr = String(buf, 0, r, Charsets.UTF_8)
+                    recorded.add(RecordedReq(method, path, headers["connection"], bodyStr))
+
+                    val (code, respBody) = when {
+                        method == "GET" && path == "/clip/v2/resource/entertainment" ->
+                            200 to """{"data":[{"id":"ent-1","owner":{"rid":"dev-1"}}]}"""
+                        method == "GET" && path == "/clip/v2/resource/device" ->
+                            200 to """{"data":[{"id":"dev-1","metadata":{"name":"Mur TV amp droite "}},{"id":"dev-2","metadata":{"name":"Mur TV amp droite"}}]}"""
+                        method == "GET" && path == "/clip/v2/resource/light" ->
+                            200 to """{"data":[{"id":"light-1","owner":{"rid":"dev-1"}},{"id":"light-2","owner":{"rid":"dev-2"}}]}"""
+                        method == "PUT" && path == "/clip/v2/resource/light/light-1" ->
+                            if (failIdentify) 500 to """{"errors":["boom"]}""" else 200 to """{"data":[{"rid":"light-1"}]}"""
+                        else -> 404 to """{"errors":["not found"]}"""
+                    }
+                    val resp = respBody.toByteArray(Charsets.UTF_8)
+                    val status = when (code) {
+                        200 -> "200 OK"
+                        500 -> "500 Internal Server Error"
+                        else -> "$code Error"
+                    }
+                    sock.getOutputStream().apply {
+                        write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${resp.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(resp); flush()
+                    }
+                }
+                runCatching { sock.close() }
+            }
+        }
+        try {
+            val hue = Hue("127.0.0.1", "k", port = server.localPort, scheme = "http")
+            val area = Hue.Area(
+                id = "area-1",
+                name = "Salon",
+                channels = JSONArray().put(
+                    JSONObject().put("channel_id", 0).put(
+                        "members",
+                        JSONArray().put(JSONObject().put("service", JSONObject().put("rid", "ent-1")))
+                    )
+                ),
+            )
+            // Trimmed name does NOT match "Mur TV amp droite "
+            assertFalse(hue.identifyLight(area, "Mur TV amp droite"))
+            assertFalse(hue.identifyLight(area, "   "))
+            assertFalse(hue.identifyLight(area, "Inconnue"))
+
+            // Exact verbatim name matches dev-1 -> light-1
+            assertTrue(hue.identifyLight(area, "Mur TV amp droite "))
+            val putReq = recorded.last { it.method == "PUT" }
+            assertEquals("/clip/v2/resource/light/light-1", putReq.path)
+            assertEquals("identify", JSONObject(putReq.body).getJSONObject("identify").getString("action"))
+
+            // Bridge 500 returns false cleanly without throwing
+            failIdentify = true
+            assertFalse(hue.identifyLight(area, "Mur TV amp droite "))
+        } finally {
+            runCatching { server.close() }
+        }
+    }
 }

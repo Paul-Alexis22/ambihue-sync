@@ -458,4 +458,66 @@ class TuningUnitTest {
         assertEquals(0.30f, prefs.whiteBrightness, eps)
         assertEquals("cinema", prefs.activePreset)
     }
+
+    @Test
+    fun prefsToggleModeRemembersLastActiveModeAndRejectsInvalid() {
+        val sp = InMemorySharedPreferences()
+        val prefs = Prefs(sp)
+        assertEquals("ambilight", prefs.mode)
+        assertEquals("ambilight", prefs.lastActiveMode)
+
+        // Default toggle: ambilight -> off -> ambilight
+        assertEquals("off", prefs.toggleMode())
+        assertEquals("ambilight", prefs.lastActiveMode)
+        assertEquals("ambilight", prefs.toggleMode("toggle"))
+
+        // Switch to always, pause, then resume restores always
+        assertEquals("always", prefs.toggleMode("always"))
+        assertEquals("always", prefs.lastActiveMode)
+        assertEquals("off", prefs.toggleMode("pause"))
+        assertEquals("always", prefs.toggleMode("resume"))
+        assertEquals("off", prefs.toggleMode("off"))
+        assertEquals("always", prefs.toggleMode("on"))
+
+        // Explicit mode switch works from off
+        assertEquals("off", prefs.toggleMode("off"))
+        assertEquals("ambilight", prefs.toggleMode("ambilight"))
+
+        // Corrupted last_active_mode falls back safely to ambilight
+        sp.edit().putString("last_active_mode", "bogus").putString("mode", "off").apply()
+        assertEquals("ambilight", prefs.lastActiveMode)
+        assertEquals("ambilight", prefs.toggleMode("resume"))
+
+        // Invalid action throws without mutating state
+        var threw = false
+        try { prefs.toggleMode("invalid") } catch (_: IllegalArgumentException) { threw = true }
+        assertTrue(threw)
+        assertEquals("ambilight", prefs.mode)
+    }
+
+    @Test
+    fun presetsCycleAdvancesThroughBuiltinsAndCustomAndWraps() {
+        val sp = InMemorySharedPreferences()
+        val prefs = Prefs(sp)
+        prefs.brightness = 1.23f
+        val custom = Presets.saveCustom("Match Soir", prefs)
+        val all = Presets.all(prefs.customPresets)
+        assertTrue(all.size >= 4)
+        assertEquals(custom.id, Presets.resolveActivePreset(prefs))
+
+        // Currently on last (custom) -> wraps to first builtin
+        val wrapped = Presets.cyclePreset(prefs)
+        assertEquals(all.first().id, wrapped.id)
+        assertEquals(all.first().id, Presets.resolveActivePreset(prefs))
+
+        // Advance to second builtin
+        val second = Presets.cyclePreset(prefs)
+        assertEquals(all[1].id, second.id)
+
+        // When sliders diverged (activePreset == null), cycle starts from index 0
+        prefs.brightness = 1.49f
+        assertEquals(null, Presets.resolveActivePreset(prefs))
+        val fromDiverged = Presets.cyclePreset(prefs)
+        assertEquals(all.first().id, fromDiverged.id)
+    }
 }

@@ -170,6 +170,39 @@ class Hue(
         return out
     }
 
+    /** Sends a CLIP v2 identify blink to the light matching [lightName] verbatim inside [area]. */
+    fun identifyLight(area: Area, lightName: String): Boolean {
+        if (lightName.isBlank()) return false
+        val ids = lightIds(area)
+        if (ids.isEmpty()) return false
+        val devs = get("device")
+        val matchingOwners = HashSet<String>()
+        for (i in 0 until devs.length()) {
+            val d = devs.optJSONObject(i) ?: continue
+            val id = d.optString("id").takeIf { it.isNotEmpty() } ?: continue
+            val name = d.optJSONObject("metadata")?.optString("name")?.takeIf { it.isNotEmpty() } ?: continue
+            if (name == lightName) matchingOwners.add(id)
+        }
+        if (matchingOwners.isEmpty()) return false
+        val lights = get("light")
+        val targetLightIds = ArrayList<String>()
+        for (i in 0 until lights.length()) {
+            val l = lights.optJSONObject(i) ?: continue
+            val lid = l.optString("id").takeIf { it.isNotEmpty() } ?: continue
+            if (lid !in ids) continue
+            val ownerRid = l.optJSONObject("owner")?.optString("rid")?.takeIf { it.isNotEmpty() } ?: continue
+            if (ownerRid in matchingOwners) targetLightIds.add(lid)
+        }
+        if (targetLightIds.isEmpty()) return false
+        var ok = false
+        val payload = JSONObject().put("identify", JSONObject().put("action", "identify"))
+        for (lid in targetLightIds) {
+            val resp = runCatching { put("light/$lid", payload, close = true) }.getOrNull()
+            if (resp != null && resp.code in 200..299) ok = true
+        }
+        return ok
+    }
+
     // ------------------------------------------------------------------ snapshot / restore
     class Snapshot(val scenes: List<String>, val lights: Map<String, JSONObject>)
 

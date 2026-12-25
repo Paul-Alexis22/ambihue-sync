@@ -466,4 +466,267 @@ class WebConfigIntegrationTest {
         assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
         assertEquals(20, okCount.get())
     }
+
+    @Test
+    fun toggleEndpointSupportsToggleExplicitModesPresetAndEnforcesSecurity() {
+        prefs.mode = "always"
+        assertEquals(403, req("POST", "/api/toggle", "{}", tokenHeader = null).first)
+        val (getCode, getHdrs, _) = reqFull("GET", "/api/toggle")
+        assertEquals(405, getCode)
+        assertEquals("POST", getHdrs["allow"])
+
+        // Raw socket cross-site check
+        val crossCode = java.net.Socket("127.0.0.1", web.boundPort).use { s ->
+            s.soTimeout = 3000
+            val out = s.getOutputStream()
+            out.write(("POST /api/toggle HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Token: ${prefs.webToken}\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").toByteArray())
+            out.flush()
+            s.getInputStream().bufferedReader().readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: -1
+        }
+        assertEquals(403, crossCode)
+
+        // Empty body toggles always -> off -> always
+        val offResp = JSONObject(req("POST", "/api/toggle", "").second)
+        assertTrue(offResp.getBoolean("ok"))
+        assertEquals("off", offResp.getString("mode"))
+        assertEquals("always", offResp.getString("lastActiveMode"))
+        val onResp = JSONObject(req("POST", "/api/toggle", "{}").second)
+        assertEquals("always", onResp.getString("mode"))
+
+        // Explicit action + preset
+        val cinemaResp = JSONObject(req("POST", "/api/toggle", """{"action":"ambilight","preset":"cinema"}""").second)
+        assertTrue(cinemaResp.getBoolean("ok"))
+        assertEquals("ambilight", cinemaResp.getString("mode"))
+        assertEquals("cinema", cinemaResp.getString("activePreset"))
+
+        // Preset-only keeps current mode intact
+        val keepResp = JSONObject(req("POST", "/api/toggle", """{"preset":"default"}""").second)
+        assertTrue(keepResp.getBoolean("ok"))
+        assertEquals("ambilight", keepResp.getString("mode"))
+        assertEquals("default", keepResp.getString("activePreset"))
+
+        // Unknown preset rejected without mutating mode
+        val badPreset = JSONObject(req("POST", "/api/toggle", """{"action":"off","preset":"does_not_exist"}""").second)
+        assertFalse(badPreset.getBoolean("ok"))
+        assertEquals("ambilight", prefs.mode)
+        assertEquals("default", prefs.activePreset)
+
+        // Invalid action rejected
+        val badAction = JSONObject(req("POST", "/api/toggle", """{"action":"explode"}""").second)
+        assertFalse(badAction.getBoolean("ok"))
+        assertEquals("ambilight", prefs.mode)
+    }
+
+    @Test
+    fun liveEndpointReturnsSnapshotMarksWatchedAndEnforcesMethod() {
+        val viz = LiveVisualizer(nanoClock = { 1_000_000_000L }, wallClockMs = { 99_000L })
+        val liveWeb = WebConfig(
+            ctx = null,
+            prefs = prefs,
+            port = 0,
+            htmlProvider = { "<html>ok</html>".toByteArray(Charsets.UTF_8) },
+            versionProvider = { "test" },
+            nowMinutesProvider = { 12 * 60 },
+            liveVisualizer = viz,
+        )
+        liveWeb.start()
+        assertTrue(liveWeb.awaitStart(3000))
+        try {
+            fun lreq(method: String, path: String, token: String? = prefs.webToken): Triple<Int, Map<String, String>, String> {
+                val c = URL("http://127.0.0.1:${liveWeb.boundPort}$path").openConnection() as HttpURLConnection
+                c.requestMethod = method
+                if (token != null) c.setRequestProperty("X-Token", token)
+                val code = c.responseCode
+                val hdrs = HashMap<String, String>()
+                c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.first() }
+                val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                c.disconnect()
+                return Triple(code, hdrs, text)
+            }
+
+            assertEquals(403, lreq("GET", "/api/live", token = null).first)
+            val (postCode, postHdrs, _) = lreq("POST", "/api/live")
+            assertEquals(405, postCode)
+            assertEquals("GET", postHdrs["allow"])
+
+            assertFalse(viz.isWatched(1_000_000_000L))
+            val idle = JSONObject(lreq("GET", "/api/live").third)
+            assertTrue(idle.getBoolean("ok"))
+            assertFalse(idle.getBoolean("active"))
+            assertTrue(viz.isWatched(1_000_000_000L))
+
+            viz.update(
+                cols = mapOf(("top" to 0) to floatArrayOf(1f, 0f, 0.5f)),
+                channelPositions = mapOf(7 to (0.5f to -0.2f)),
+                channels = mapOf(7 to floatArrayOf(0f, 1f, 0f)),
+                channelNames = mapOf(7 to "Play gauche"),
+            )
+            SyncService.status.set(SyncService.Status.SYNCING)
+            val active = JSONObject(lreq("GET", "/api/live").third)
+            assertTrue(active.getBoolean("active"))
+            assertEquals(1, active.getJSONArray("channels").length())
+            assertEquals("Play gauche", active.getJSONArray("channels").getJSONObject(0).getString("name"))
+        } finally {
+            SyncService.status.set(SyncService.Status.IDLE)
+            liveWeb.stop()
+        }
+    }
+
+    @Test
+    fun identifyEndpointPreservesVerbatimNameAndValidatesInputs() {
+        val seenNames = java.util.Collections.synchronizedList(ArrayList<String>())
+        val viz = LiveVisualizer()
+        val idWeb = WebConfig(
+            ctx = null,
+            prefs = prefs,
+            port = 0,
+            htmlProvider = { "<html>ok</html>".toByteArray(Charsets.UTF_8) },
+            versionProvider = { "test" },
+            nowMinutesProvider = { 12 * 60 },
+            liveVisualizer = viz,
+            identifyHandler = { name -> seenNames.add(name); "rest" },
+        )
+        idWeb.start()
+        assertTrue(idWeb.awaitStart(3000))
+        try {
+            fun ireq(method: String, body: String? = null, token: String? = prefs.webToken): Triple<Int, Map<String, String>, String> {
+                val c = URL("http://127.0.0.1:${idWeb.boundPort}/api/lights/identify").openConnection() as HttpURLConnection
+                c.requestMethod = method
+                if (token != null) c.setRequestProperty("X-Token", token)
+                if (body != null) {
+                    c.doOutput = true
+                    c.setRequestProperty("Content-Type", "application/json")
+                    c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+                val code = c.responseCode
+                val hdrs = HashMap<String, String>()
+                c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.first() }
+                val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                c.disconnect()
+                return Triple(code, hdrs, text)
+            }
+
+            assertEquals(403, ireq("POST", """{"name":"A"}""", token = null).first)
+            val (getCode, getHdrs, _) = ireq("GET")
+            assertEquals(405, getCode)
+            assertEquals("POST", getHdrs["allow"])
+
+            for (badBody in listOf("{}", """{"name":""}""", """{"name":"   "}""", """{"name":"${"a".repeat(129)}"}""")) {
+                assertFalse("expected reject for $badBody", JSONObject(ireq("POST", badBody).third).getBoolean("ok"))
+            }
+
+            val okJson = JSONObject(ireq("POST", """{"name":"Mur TV amp droite "}""").third)
+            assertTrue(okJson.getBoolean("ok"))
+            assertEquals("rest", okJson.getString("method"))
+            assertEquals("Mur TV amp droite ", okJson.getString("light"))
+            assertEquals(listOf("Mur TV amp droite "), seenNames)
+        } finally {
+            idWeb.stop()
+        }
+
+        // Default stream fallback when SyncService is SYNCING
+        val prevStatus = SyncService.status.get()
+        SyncService.status.set(SyncService.Status.SYNCING)
+        try {
+            val streamResp = JSONObject(req("POST", "/api/lights/identify", """{"name":"Bandeau TV"}""").second)
+            assertTrue(streamResp.getBoolean("ok"))
+            assertEquals("stream", streamResp.getString("method"))
+            assertEquals("Bandeau TV", SyncService.liveVisualizer.currentIdentifying())
+        } finally {
+            SyncService.liveVisualizer.clear()
+            SyncService.status.set(prevStatus)
+        }
+    }
+
+    @Test
+    fun lotBEndpointsRejectHostilePayloadsCrossSiteAndHandleConcurrency() {
+        prefs.mode = "ambilight"
+
+        // /api/toggle hostile types & empty preset
+        for (bad in listOf(
+            """{"action":123}""",
+            """{"action":[]}""",
+            """{"action":{}}""",
+            """{"mode":42}""",
+            """{"preset":99}""",
+            """{"preset":""}""",
+        )) {
+            val resp = JSONObject(req("POST", "/api/toggle", bad).second)
+            assertFalse("expected rejection for $bad", resp.getBoolean("ok"))
+            assertEquals("ambilight", prefs.mode)
+        }
+
+        // Whitespace-padded action/mode normalized cleanly
+        assertEquals("off", JSONObject(req("POST", "/api/toggle", """{"action":"  OFF  "}""").second).getString("mode"))
+        assertEquals("ambilight", JSONObject(req("POST", "/api/toggle", """{"action":"  On  "}""").second).getString("mode"))
+
+        // Oversized body on /api/toggle -> 413
+        val bigCode = java.net.Socket("127.0.0.1", web.boundPort).use { s ->
+            s.soTimeout = 3000
+            val out = s.getOutputStream()
+            out.write(("POST /api/toggle HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Token: ${prefs.webToken}\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n").toByteArray())
+            out.flush()
+            s.getInputStream().bufferedReader().readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: -1
+        }
+        assertEquals(413, bigCode)
+
+        // /api/live security headers + cross-site block
+        val (liveCode, liveHdrs, _) = reqFull("GET", "/api/live")
+        assertEquals(200, liveCode)
+        assertEquals("nosniff", liveHdrs["x-content-type-options"])
+        assertEquals("no-store", liveHdrs["cache-control"])
+        assertTrue(liveHdrs["vary"]?.contains("Sec-Fetch-Site") == true)
+        assertEquals("default-src 'none'; frame-ancestors 'none'", liveHdrs["content-security-policy"])
+
+        fun rawCrossSite(method: String, path: String, body: String = ""): Int =
+            java.net.Socket("127.0.0.1", web.boundPort).use { s ->
+                s.soTimeout = 3000
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                val out = s.getOutputStream()
+                val reqStr = buildString {
+                    append("$method $path HTTP/1.1\r\n")
+                    append("Host: 127.0.0.1\r\n")
+                    append("X-Token: ${prefs.webToken}\r\n")
+                    append("Sec-Fetch-Site: cross-site\r\n")
+                    if (method == "POST") append("Content-Length: ${bytes.size}\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                out.write(reqStr.toByteArray(Charsets.UTF_8))
+                if (method == "POST" && bytes.isNotEmpty()) out.write(bytes)
+                out.flush()
+                s.getInputStream().bufferedReader().readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: -1
+            }
+
+        assertEquals(403, rawCrossSite("GET", "/api/live"))
+        assertEquals(403, rawCrossSite("POST", "/api/lights/identify", """{"name":"A"}"""))
+
+        // /api/lights/identify rejects non-string names and fails cleanly when Hue not paired
+        for (bad in listOf("""{"name":123}""", """{"name":true}""", """{"name":{}}""", """{"name":null}""")) {
+            assertFalse("expected reject for $bad", JSONObject(req("POST", "/api/lights/identify", bad).second).getBoolean("ok"))
+        }
+        prefs.resetHuePairing()
+        val unpaired = JSONObject(req("POST", "/api/lights/identify", """{"name":"Salon"}""").second)
+        assertFalse(unpaired.getBoolean("ok"))
+        assertEquals("hue not ready", unpaired.getString("error"))
+
+        // Concurrent burst across /api/toggle, /api/live, and /api/state
+        val latch = java.util.concurrent.CountDownLatch(15)
+        val okCount = java.util.concurrent.atomic.AtomicInteger(0)
+        repeat(15) { idx ->
+            Thread {
+                try {
+                    val (c, b) = when (idx % 3) {
+                        0 -> req("POST", "/api/toggle", "{}")
+                        1 -> req("GET", "/api/live")
+                        else -> req("GET", "/api/state")
+                    }
+                    if (c == 200 && JSONObject(b).getBoolean("ok")) okCount.incrementAndGet()
+                } finally {
+                    latch.countDown()
+                }
+            }.start()
+        }
+        assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(15, okCount.get())
+    }
 }

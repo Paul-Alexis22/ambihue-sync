@@ -39,6 +39,7 @@ p{margin:0 0 14px;color:var(--muted)}
 .btn.soft{background:var(--field);color:var(--text)}
 .btn.danger{background:transparent;color:var(--err)}
 .btn.sm{width:auto;margin:0;min-height:40px;padding:8px 13px;font-size:15px;border-radius:11px}
+.btn.xs{width:auto;margin:0;min-height:32px;padding:5px 10px;font-size:13px;border-radius:9px;flex:none}
 .btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .btn-row .btn{flex:1;min-width:92px;margin-top:0;min-height:44px;padding:10px 12px;font-size:15px}
 .row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
@@ -122,7 +123,14 @@ details .det-body{padding-bottom:14px}
 .diag-errs{max-height:160px;overflow-y:auto;background:var(--field);border-radius:12px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;contain:layout style paint}
 .diag-err-row{padding:3px 0;border-top:1px solid var(--line);word-break:break-word}
 .diag-err-row:first-child{border-top:0}
-@media (prefers-reduced-motion:reduce){.screen,.pulse circle.ring{animation:none!important}.spinner{animation-duration:2.4s}}
+.live-box{contain:layout style paint}
+.live-svg{width:100%;height:auto;display:block;border-radius:12px;background:var(--field);touch-action:manipulation}
+.live-ch{cursor:pointer}
+.live-ch circle.ring{animation:idpulse 0.8s ease-out infinite}
+@keyframes idpulse{from{r:11;opacity:.95}to{r:20;opacity:0}}
+.auto-grid{display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:10px}
+.code-box{margin:10px 0 0;padding:11px 12px;border-radius:12px;background:var(--field);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre-wrap;word-break:break-word;user-select:all}
+@media (prefers-reduced-motion:reduce){.screen,.pulse circle.ring,.live-ch circle.ring{animation:none!important}.spinner{animation-duration:2.4s}}
 footer{margin-top:28px;text-align:center;font-size:13px;color:var(--muted)}
 </style>
 </head>
@@ -141,11 +149,15 @@ let S = {};               // state from the TV
 let step = null;          // current wizard step or "settings"
 let timers = [];
 let diagTimer = null;
+let liveTimer = null;
 let lastDiag = null;
 let lightNames = [];      // verbatim light names indexed by integer (preserves trailing spaces)
+let liveChannelNames = []; // verbatim channel names for live SVG tap-to-identify
+let autoFmt = "android";
 let curveRaf = null;
 let updBusy = false;
 let diagBusy = false;
+let liveBusy = false;
 let activeSliderWrites = 0;
 let visHandler = null;
 
@@ -176,6 +188,7 @@ function clearTimers() {
   timers.forEach(clearInterval);
   timers = [];
   if (diagTimer) { clearInterval(diagTimer); diagTimer = null; }
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
   if (curveRaf !== null) {
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(curveRaf);
     else clearTimeout(curveRaf);
@@ -187,6 +200,7 @@ function clearTimers() {
   }
   updBusy = false;
   diagBusy = false;
+  liveBusy = false;
   activeSliderWrites = 0;
 }
 function render(html) { clearTimers(); $app.innerHTML = `<div class="screen">${html}</div>`; window.scrollTo(0, 0); }
@@ -379,6 +393,157 @@ function renderDiagnosticsPanel(resp) {
     <div class="diag-errs">${errHtml}</div>`;
 }
 
+async function identifyLight(name, btn, fbId) {
+  if (!name) return;
+  const prevText = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = T("Clignote…", "Flashing…"); }
+  if (fbId) setFeedback(fbId, T(`Identification de « ${name} »…`, `Identifying “${name}”…`));
+  try {
+    const r = await api("lights/identify", { name });
+    if (!r.ok) throw new Error(r.error || "error");
+    if (fbId) setFeedback(fbId, T(`« ${name} » clignote (${r.method === "stream" ? "flux" : "Hue"}).`, `“${name}” is flashing (${r.method === "stream" ? "stream" : "Hue"}).`), "ok");
+  } catch (e) {
+    if (fbId) setFeedback(fbId, T("Identification impossible : ", "Could not identify: ") + (e.message || ""), "err");
+  } finally {
+    if (btn) {
+      setTimeout(() => { btn.disabled = false; btn.textContent = prevText || T("Identifier", "Identify"); }, 2400);
+    }
+  }
+}
+
+function rgbCss(rgb) {
+  if (!Array.isArray(rgb) || rgb.length < 3) return "rgb(45,45,52)";
+  const r = Math.max(0, Math.min(255, Math.round(Number(rgb[0]) || 0)));
+  const g = Math.max(0, Math.min(255, Math.round(Number(rgb[1]) || 0)));
+  const b = Math.max(0, Math.min(255, Math.round(Number(rgb[2]) || 0)));
+  return `rgb(${r},${g},${b})`;
+}
+
+function renderLiveVisualizer(resp) {
+  const svg = document.getElementById("live-svg");
+  const meta = document.getElementById("live-meta");
+  if (!svg) return;
+  const edges = (resp && resp.edges) || {};
+  const channels = Array.isArray(resp && resp.channels) ? resp.channels : [];
+  const identifying = resp && resp.identifying ? String(resp.identifying) : null;
+  const tvX = 82, tvY = 48, tvW = 156, tvH = 88;
+  const parts = [];
+
+  const drawEdge = (arr, horiz, reverse, x0, y0, len, thickness) => {
+    if (!Array.isArray(arr) || !arr.length) return;
+    const n = arr.length;
+    const seg = len / n;
+    for (let i = 0; i < n; i++) {
+      const idx = reverse ? (n - 1 - i) : i;
+      const col = rgbCss(arr[idx]);
+      if (horiz) {
+        parts.push(`<rect x="${(x0 + i * seg).toFixed(1)}" y="${y0.toFixed(1)}" width="${(seg + 0.6).toFixed(1)}" height="${thickness}" rx="2" fill="${col}"/>`);
+      } else {
+        parts.push(`<rect x="${x0.toFixed(1)}" y="${(y0 + i * seg).toFixed(1)}" width="${thickness}" height="${(seg + 0.6).toFixed(1)}" rx="2" fill="${col}"/>`);
+      }
+    }
+  };
+
+  drawEdge(edges.top, true, false, tvX, tvY - 12, tvW, 8);
+  drawEdge(edges.bottom, true, false, tvX, tvY + tvH + 4, tvW, 8);
+  // edges.left/right are bottom->top; SVG y increases downward so draw top->bottom with reverse=true
+  drawEdge(edges.left, false, true, tvX - 12, tvY, tvH, 8);
+  drawEdge(edges.right, false, true, tvX + tvW + 4, tvY, tvH, 8);
+
+  parts.push(`<rect x="${tvX}" y="${tvY}" width="${tvW}" height="${tvH}" rx="8" fill="#18181f" stroke="currentColor" stroke-opacity="0.35" stroke-width="2"/>`);
+  parts.push(`<text x="${tvX + tvW / 2}" y="${tvY + tvH / 2 + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="#f5f5f7" opacity="0.7">TV</text>`);
+
+  liveChannelNames = [];
+  channels.forEach((ch, idx) => {
+    const name = String(ch.name ?? "");
+    liveChannelNames[idx] = name;
+    const xNorm = Math.max(-1.25, Math.min(1.25, Number(ch.x) || 0));
+    const zNorm = Math.max(-1.25, Math.min(1.25, Number(ch.z) || 0));
+    const cx = (160 + xNorm * 116).toFixed(1);
+    const cy = (92 - zNorm * 62).toFixed(1);
+    const col = rgbCss(ch.rgb);
+    const isId = identifying !== null && identifying === name;
+    const label = esc(name);
+    const shortLabel = esc(name.trim().slice(0, 14) || `#${ch.id}`);
+    parts.push(`<g class="live-ch" data-live-idx="${idx}" role="button" tabindex="0" aria-label="${T("Identifier", "Identify")} ${label}">` +
+      (isId ? `<circle class="ring" cx="${cx}" cy="${cy}" r="11" fill="none" stroke="#fff" stroke-width="2.5"/>` : "") +
+      `<circle cx="${cx}" cy="${cy}" r="9.5" fill="${col}" stroke="${isId ? "#ffffff" : "rgba(0,0,0,.45)"}" stroke-width="${isId ? "2.5" : "1.5"}"/>` +
+      `<text x="${cx}" y="${(Number(cy) + 20).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="currentColor" opacity="0.75">${shortLabel}</text>` +
+      `<title>${label}</title></g>`);
+  });
+
+  svg.innerHTML = parts.join("");
+  svg.querySelectorAll("g[data-live-idx]").forEach(el => {
+    const trigger = () => {
+      const idx = Number(el.dataset.liveIdx);
+      const name = liveChannelNames[idx];
+      if (name) identifyLight(name, null, "live-fb");
+    };
+    el.addEventListener("click", trigger);
+    el.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); trigger(); }
+    });
+  });
+  if (meta) {
+    if (resp && resp.active) {
+      meta.textContent = T(`${channels.length} canal(aux) Hue actif(s) en direct`, `${channels.length} live Hue channel(s)`);
+    } else if (resp && resp.status === "WAITING") {
+      meta.textContent = T("En attente d'Ambilight sur le téléviseur…", "Waiting for Ambilight on the TV…");
+    } else if (resp && resp.status === "ERROR") {
+      meta.textContent = T("Erreur de synchronisation.", "Sync error.");
+    } else {
+      meta.textContent = T("Synchronisation inactive — lancez l'Ambilight pour voir les couleurs.", "Sync idle — switch Ambilight on to see live colours.");
+    }
+  }
+}
+
+function autoPresetOptionsHtml(selected) {
+  const list = Array.isArray(S.presets) ? S.presets : [];
+  const opts = [`<option value="">${T("Ne pas changer le profil", "Keep current preset")}</option>`];
+  list.forEach(p => {
+    const label = esc(fr ? (p.nameFr || p.nameEn || p.id) : (p.nameEn || p.nameFr || p.id));
+    opts.push(`<option value="${esc(p.id)}" ${selected === p.id ? "selected" : ""}>${label}</option>`);
+  });
+  return opts.join("");
+}
+
+function syncAutoPresetOptions() {
+  const sel = document.getElementById("autoPreset");
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = autoPresetOptionsHtml(cur);
+  updateAutomationSnippet();
+}
+
+function getAutomationPayload() {
+  const action = document.getElementById("autoAction")?.value || "toggle";
+  const preset = document.getElementById("autoPreset")?.value || "";
+  const payload = {};
+  if (action === "keep") {
+    if (preset) payload.preset = preset;
+    else payload.action = "toggle";
+  } else {
+    payload.action = action;
+    if (preset) payload.preset = preset;
+  }
+  return payload;
+}
+
+function updateAutomationSnippet() {
+  const box = document.getElementById("autoCode");
+  if (!box) return;
+  const url = `${location.origin}/api/toggle`;
+  const tok = token || "<TOKEN>";
+  const bodyJson = JSON.stringify(getAutomationPayload());
+  if (autoFmt === "curl") {
+    box.textContent = `curl -X POST "${url}" \\\n  -H "X-Token: ${tok}" \\\n  -H "Content-Type: application/json" \\\n  -d '${bodyJson}'`;
+  } else if (autoFmt === "ha") {
+    box.textContent = `# configuration.yaml (Home Assistant)\nrest_command:\n  ambihue_toggle:\n    url: "${url}"\n    method: POST\n    headers:\n      X-Token: "${tok}"\n      Content-Type: "application/json"\n    payload: '${bodyJson}'`;
+  } else {
+    box.textContent = `HTTP Shortcuts / Tasker (Android)\nMéthode : POST\nURL     : ${url}\nEn-tête : X-Token: ${tok}\nEn-tête : Content-Type: application/json\nCorps   : ${bodyJson}`;
+  }
+}
+
 function renderLightsPanel(names) {
   const box = document.getElementById("lights-list");
   if (!box) return;
@@ -394,20 +559,23 @@ function renderLightsPanel(names) {
     const gainPct = Math.round((typeof o.gain === "number" && isFinite(o.gain) ? o.gain : 1) * 100);
     const displayName = esc(name);
     return `<div class="row" style="display:block">
-      <div style="display:flex;align-items:center;gap:12px">
+      <div style="display:flex;align-items:center;gap:10px">
         <label class="grow" for="lg-en-${idx}">${displayName}</label>
+        <button type="button" class="btn soft xs" id="lg-id-${idx}">${T("Identifier", "Identify")}</button>
         <span class="muted" id="lg-v-${idx}" style="font-variant-numeric:tabular-nums">${enabled ? gainPct + " %" : T("Off", "Off")}</span>
         <label class="switch"><input id="lg-en-${idx}" type="checkbox" ${enabled ? "checked" : ""} aria-label="${T("Activer", "Enable")} ${displayName}"><span></span></label>
       </div>
       <input type="range" id="lg-g-${idx}" min="0" max="150" step="5" value="${gainPct}" ${enabled ? "" : "disabled"} aria-label="${T("Gain pour", "Gain for")} ${displayName}">
     </div>`;
-  }).join("");
+  }).join("") + `<div id="lights-fb" class="fb" role="status"></div>`;
 
   const gainTimers = {};
   lightNames.forEach((name, idx) => {
+    const idBtn = document.getElementById("lg-id-" + idx);
     const chk = document.getElementById("lg-en-" + idx);
     const rng = document.getElementById("lg-g-" + idx);
     const lbl = document.getElementById("lg-v-" + idx);
+    if (idBtn) idBtn.onclick = () => identifyLight(name, idBtn, "lights-fb");
     if (chk) chk.onchange = async () => {
       const en = chk.checked;
       if (rng) rng.disabled = !en;
@@ -484,6 +652,7 @@ function syncTuningControlsFromState() {
     chips.innerHTML = presetChipsHtml();
     bindPresetChips();
   }
+  syncAutoPresetOptions();
 }
 
 function bindPresetChips() {
@@ -775,6 +944,14 @@ const screens = {
     <details id="lights-det"><summary>${T("Lampes (gain & activation)", "Lights (gain & toggle)")}</summary>
       <div class="det-body" id="lights-list"><p style="font-size:14px;margin:4px 0 0">${T("Chargement des lampes …", "Loading lights …")}</p></div>
     </details>
+    <details id="live-det"><summary>${T("Aperçu en direct (TV & Hue)", "Live preview (TV & Hue)")}</summary>
+      <div class="det-body live-box">
+        <svg id="live-svg" class="live-svg" width="320" height="200" viewBox="0 0 320 200" role="img" aria-label="${T("Schéma en direct des bords Ambilight et des lampes Hue", "Live diagram of Ambilight edges and Hue lights")}"></svg>
+        <p id="live-meta" class="muted" style="font-size:13px;margin:8px 0 2px">${T("Ouvrez pour afficher les couleurs en direct…", "Open to display live colours…")}</p>
+        <p class="muted" style="font-size:12px;margin:0">${T("Touchez une lampe sur le schéma pour la faire clignoter.", "Tap a light on the diagram to flash it.")}</p>
+        <div id="live-fb" class="fb" role="status"></div>
+      </div>
+    </details>
 
     <h2>${T("Diagnostic", "Diagnostics")}</h2>
     <details id="diag-det"><summary>${T("Console de diagnostic", "Diagnostics console")}</summary>
@@ -786,6 +963,41 @@ const screens = {
           <button type="button" class="btn soft" id="btnDiagReset">${T("Réinitialiser", "Reset")}</button>
         </div>
         <div id="diag-fb" class="fb" role="status"></div>
+      </div>
+    </details>
+
+    <h2>${T("Automatisation & raccourcis", "Automation & shortcuts")}</h2>
+    <details id="auto-det"><summary>${T("Générateur de raccourcis (POST /api/toggle)", "Shortcut generator (POST /api/toggle)")}</summary>
+      <div class="det-body">
+        <div class="auto-grid">
+          <div>
+            <label for="autoAction" class="field-lbl">${T("Action", "Action")}</label>
+            <select id="autoAction">
+              <option value="toggle">${T("Basculer Pause / Actif", "Toggle Pause / Active")}</option>
+              <option value="on">${T("Activer (reprendre)", "Turn on (resume)")}</option>
+              <option value="off">${T("Mettre en pause", "Pause")}</option>
+              <option value="ambilight">${T("Mode Avec Ambilight", "Mode With Ambilight")}</option>
+              <option value="always">${T("Mode Toujours", "Mode Always")}</option>
+              <option value="keep">${T("Appliquer seulement le profil", "Preset only (keep mode)")}</option>
+            </select>
+          </div>
+          <div>
+            <label for="autoPreset" class="field-lbl">${T("Profil optionnel", "Optional preset")}</label>
+            <select id="autoPreset">${autoPresetOptionsHtml("")}</select>
+          </div>
+        </div>
+        <div class="seg" id="autoFmt">
+          <button type="button" data-v="android" class="${autoFmt === "android" ? "on" : ""}">Android</button>
+          <button type="button" data-v="curl" class="${autoFmt === "curl" ? "on" : ""}">curl</button>
+          <button type="button" data-v="ha" class="${autoFmt === "ha" ? "on" : ""}">Home Assistant</button>
+        </div>
+        <pre class="code-box" id="autoCode"></pre>
+        <div class="btn-row">
+          <button type="button" class="btn soft" id="btnAutoCopy">${T("Copier", "Copy")}</button>
+          <button type="button" class="btn" id="btnAutoTest">${T("Tester maintenant", "Test now")}</button>
+        </div>
+        <div id="auto-fb" class="fb" role="status"></div>
+        <p style="font-size:13px;margin:8px 0 0">${T("Le jeton est transmis via l'en-tête <code>X-Token</code> (jamais dans l'URL). Pensez à mettre à jour vos raccourcis si vous régénérez le QR code.", "The token is sent via the <code>X-Token</code> header (never in the URL). Update your shortcuts if you regenerate the QR code.")}</p>
       </div>
     </details>
 
@@ -978,8 +1190,59 @@ const screens = {
       if (!r.ok || !r.token) return setFeedback("conn-fb", T("Rotation impossible.", "Token rotation failed."), "err");
       token = r.token;
       try { localStorage.setItem("ambihue-token", token); } catch {}
+      updateAutomationSnippet();
       setFeedback("conn-fb", T("Nouveau QR code généré. Ce téléphone reste connecté.", "New QR code generated. This phone stays connected."), "ok");
     });
+
+    const liveDet = document.getElementById("live-det");
+    const fetchLive = async (force = false) => {
+      if ((!force && document.hidden) || liveBusy) return;
+      liveBusy = true;
+      try {
+        const r = await api("live").catch(e => ({ ok: false, error: e.message }));
+        if (!r.ok) return setFeedback("live-fb", T("Aperçu indisponible.", "Live preview unavailable."), "err");
+        renderLiveVisualizer(r);
+      } finally {
+        liveBusy = false;
+      }
+    };
+    if (liveDet) liveDet.addEventListener("toggle", () => {
+      if (liveDet.open) {
+        fetchLive(true);
+        if (!liveTimer) liveTimer = setInterval(() => fetchLive(false), 450);
+      } else if (liveTimer) {
+        clearInterval(liveTimer);
+        liveTimer = null;
+      }
+    });
+
+    on("autoAction", "change", updateAutomationSnippet);
+    on("autoPreset", "change", updateAutomationSnippet);
+    document.querySelectorAll("#autoFmt button").forEach(b => b.onclick = () => {
+      autoFmt = b.dataset.v || "android";
+      document.querySelectorAll("#autoFmt button").forEach(x => x.classList.toggle("on", x === b));
+      updateAutomationSnippet();
+    });
+    on("btnAutoCopy", "click", async () => {
+      const box = document.getElementById("autoCode");
+      const ok = await copyText(box ? box.textContent : "");
+      setFeedback("auto-fb", ok ? T("Raccourci copié.", "Shortcut copied.") : T("Copie impossible.", "Copy failed."), ok ? "ok" : "err");
+    });
+    on("btnAutoTest", "click", async () => {
+      const payload = getAutomationPayload();
+      const r = await api("toggle", payload).catch(e => ({ ok: false, error: e.message }));
+      if (!r.ok) return setFeedback("auto-fb", T("Échec : ", "Failed: ") + (r.error || ""), "err");
+      await refresh().catch(() => {});
+      syncTuningControlsFromState();
+      document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x.dataset.v === S.mode));
+      const st = document.getElementById("st"), sub = document.getElementById("sub");
+      if (st && sub) {
+        const [cls, txt, s2] = statusText();
+        st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
+      }
+      setFeedback("auto-fb", T(`Appliqué : mode ${r.mode}.`, `Applied: mode ${r.mode}.`), "ok");
+    });
+    updateAutomationSnippet();
 
     bindSliders();
     on("area", "click", () => go("area"));
@@ -1017,6 +1280,7 @@ const screens = {
       if (!document.hidden) {
         upd(true);
         if (diagDet && diagDet.open) fetchDiagnostics(true);
+        if (liveDet && liveDet.open) fetchLive(true);
       }
     };
     document.addEventListener("visibilitychange", visHandler);

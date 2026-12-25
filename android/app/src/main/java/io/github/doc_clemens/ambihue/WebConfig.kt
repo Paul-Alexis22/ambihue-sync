@@ -37,6 +37,8 @@ class WebConfig(
     private val nowMinutesProvider: () -> Int = { NightSchedule.currentMinutesOfDay() },
     private val lightsResolver: (() -> List<String>)? = null,
     private val diagnostics: SyncDiagnostics = SyncService.diagnostics,
+    private val liveVisualizer: LiveVisualizer = SyncService.liveVisualizer,
+    private val identifyHandler: ((String) -> String)? = null,
 ) {
     private var server: ServerSocket? = null
     private var pool: ThreadPoolExecutor? = null
@@ -486,6 +488,63 @@ class WebConfig(
             JSONObject().put("ok", true).put("token", next)
         }
 
+        "/api/toggle" -> {
+            val j = r.json()
+            val presetId = if (j.has("preset") && !j.isNull("preset")) {
+                j.opt("preset") as? String ?: throw IllegalArgumentException("invalid preset")
+            } else null
+            val presetObj = if (presetId != null) {
+                Presets.find(presetId, prefs.customPresets) ?: throw IllegalArgumentException("preset not found")
+            } else null
+            val hasExplicitMode = (j.has("action") && !j.isNull("action")) || (j.has("mode") && !j.isNull("mode"))
+            val reqMode = when {
+                j.has("action") && !j.isNull("action") -> j.opt("action") as? String ?: throw IllegalArgumentException("invalid action")
+                j.has("mode") && !j.isNull("mode") -> j.opt("mode") as? String ?: throw IllegalArgumentException("invalid mode")
+                else -> null
+            }
+            if (hasExplicitMode) {
+                prefs.toggleMode(reqMode)
+            } else if (presetObj == null) {
+                prefs.toggleMode("toggle")
+            }
+            if (presetObj != null) {
+                Presets.apply(presetObj, prefs)
+            }
+            SyncService.poke()
+            JSONObject()
+                .put("ok", true)
+                .put("mode", prefs.mode)
+                .put("lastActiveMode", prefs.lastActiveMode)
+                .put("activePreset", Presets.resolveActivePreset(prefs) ?: JSONObject.NULL)
+                .put("status", SyncService.status.get().name)
+        }
+
+        "/api/live" -> {
+            liveVisualizer.markWatched()
+            liveVisualizer.toJson(SyncService.status.get().name)
+        }
+
+        "/api/lights/identify" -> {
+            val j = r.json()
+            val name = if (j.has("name") && !j.isNull("name")) j.opt("name") as? String else null
+            if (name.isNullOrBlank() || name.length > 128) throw IllegalArgumentException("invalid light name")
+            val method = when {
+                identifyHandler != null -> identifyHandler.invoke(name)
+                SyncService.status.get() == SyncService.Status.SYNCING -> {
+                    liveVisualizer.triggerIdentify(name)
+                    "stream"
+                }
+                prefs.huePaired && prefs.areaId != null -> {
+                    val h = hue()
+                    val a = h.areas().firstOrNull { it.id == prefs.areaId } ?: throw IllegalStateException("area not found")
+                    if (!h.identifyLight(a, name)) throw IllegalStateException("light not found")
+                    "rest"
+                }
+                else -> throw IllegalStateException("hue not ready")
+            }
+            JSONObject().put("ok", true).put("light", name).put("method", method)
+        }
+
         "/api/reset" -> {
             when (r.json().optString("what")) {
                 "hue" -> prefs.resetHuePairing()
@@ -523,6 +582,7 @@ class WebConfig(
             .put("areaId", prefs.areaId)
             .put("areaName", prefs.areaName)
             .put("mode", prefs.mode)
+            .put("lastActiveMode", prefs.lastActiveMode)
             .put("smoothingMs", prefs.smoothingMs)
             .put("brightness", prefs.brightness.toDouble())
             .put("whiteBrightness", prefs.whiteBrightness.toDouble())
@@ -576,6 +636,7 @@ class WebConfig(
             "/api/strips",
             "/api/config/export",
             "/api/diagnostics",
+            "/api/live",
         )
 
         private val POST_ENDPOINTS = setOf(
@@ -591,6 +652,8 @@ class WebConfig(
             "/api/config/import",
             "/api/diagnostics/reset",
             "/api/token/rotate",
+            "/api/toggle",
+            "/api/lights/identify",
             "/api/reset",
         )
 

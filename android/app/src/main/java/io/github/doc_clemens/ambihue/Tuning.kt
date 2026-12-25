@@ -463,6 +463,16 @@ object Presets {
     /** Applies only the preset's tuning values and active ID (never touches pairing, mode, night or lights). */
     fun apply(preset: Preset, prefs: Prefs) = prefs.applyPresetTuning(preset)
 
+    /** Cycles to the next preset (built-in + custom) and applies it atomically. */
+    fun cyclePreset(prefs: Prefs): Preset {
+        val list = all(prefs.customPresets)
+        val currentId = resolveActivePreset(prefs)
+        val idx = if (currentId == null) -1 else list.indexOfFirst { it.id == currentId }
+        val next = list[(idx + 1) % list.size]
+        apply(next, prefs)
+        return next
+    }
+
     fun matchesPrefs(preset: Preset, prefs: Prefs): Boolean =
         abs(preset.brightness - prefs.brightness) <= FLOAT_EPS &&
             abs(preset.whiteBrightness - prefs.whiteBrightness) <= FLOAT_EPS &&

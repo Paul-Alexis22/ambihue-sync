@@ -210,6 +210,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val out = Output(hue, area)
         val names = out.names
         knownLights.set(names.values.distinct())
+        val channelPositions = LiveVisualizer.extractChannelPositions(area.channels)
         val topo = tv.topology() ?: throw IllegalStateException("TV not reachable")
         hasBottom = topo.optInt("bottom") > 0
         val strips = runCatching { Strips.candidates(hue, area) }.getOrDefault(emptyList())
@@ -281,6 +282,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             var minBrightnessWarm = prefs.minBrightnessWarm
             var preserveHue = prefs.preserveHue
             var targetFps = prefs.fps.coerceIn(5, 25)
+            var flipRight = prefs.flipRight
+            var flipBottom = prefs.flipBottom
             var nightConfig = prefs.nightConfig
             var lightsCfg = prefs.lights
             var lightOverrides = LightControl.parse(lightsCfg)
@@ -306,6 +309,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     minBrightnessWarm = prefs.minBrightnessWarm
                     preserveHue = prefs.preserveHue
                     targetFps = prefs.fps.coerceIn(5, 25)
+                    flipRight = prefs.flipRight
+                    flipBottom = prefs.flipBottom
                     nightConfig = prefs.nightConfig
                     lightsCfg = prefs.lights
                     lightOverrides = LightControl.parse(lightsCfg)
@@ -347,8 +352,13 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     minBrightnessWarm,
                     preserveHue,
                 )
-                out.sendStream(LightControl.applyToChannels(smoothed, names, lightOverrides))
+                val controlled = LightControl.applyToChannels(smoothed, names, lightOverrides)
+                val finalStream = liveVisualizer.applyIdentifyOverlay(controlled, names, t0Ns)
+                out.sendStream(finalStream)
                 diagnostics.recordSend()
+                if (liveVisualizer.shouldPublish(t0Ns)) {
+                    liveVisualizer.update(cols, channelPositions, finalStream, names, flipRight, flipBottom, t0Ns)
+                }
                 if (out.gradients.isNotEmpty()) {
                     val pc = pointSmoother.step(
                         pm.first.map(cols),
@@ -367,7 +377,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     out.sendPoints(
                         byLight.mapValues { (n, v) ->
                             val ordered = if (lightsCfg.optJSONObject(n)?.optBoolean("reverse") == true) v.reversed() else v.toList()
-                            LightControl.applyToGradientLight(n, ordered, lightOverrides)
+                            val (en, pts) = LightControl.applyToGradientLight(n, ordered, lightOverrides)
+                            liveVisualizer.applyIdentifyToGradient(n, en, pts, t0Ns)
                         }
                     )
                 }
@@ -386,6 +397,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             reader.interrupt()
             runCatching { reader.join(500) }
             out.stop()
+            liveVisualizer.clear()
             diagnostics.recordSessionStop()
             fps.set(0f)
             restRate.set(0f)
@@ -410,6 +422,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         const val REST_INTERVAL_MS = 330L
         val knownLights = AtomicReference<List<String>>(emptyList())
         val diagnostics = SyncDiagnostics()
+        val liveVisualizer = LiveVisualizer()
 
         @Volatile private var workerRef: Thread? = null
         /** Wake the main loop now instead of after its current pause. */

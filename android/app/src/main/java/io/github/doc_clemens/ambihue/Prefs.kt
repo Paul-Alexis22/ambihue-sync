@@ -28,8 +28,45 @@ class Prefs(private val p: SharedPreferences) {
     var areaId: String? get() = p.getString("area_id", null); set(v) = p.edit().putString("area_id", v).apply()
     var areaName: String? get() = p.getString("area_name", null); set(v) = p.edit().putString("area_name", v).apply()
 
+    /** Last non-off sync mode so pause/resume restores the user's preferred mode. */
+    var lastActiveMode: String
+        get() = p.getString("last_active_mode", "ambilight")?.takeIf { it == "ambilight" || it == "always" } ?: "ambilight"
+        set(v) {
+            if (v == "ambilight" || v == "always") p.edit().putString("last_active_mode", v).apply()
+        }
+
     /** "ambilight" = sync while the TV's Ambilight is on, "always", "off" */
-    var mode: String get() = p.getString("mode", "ambilight") ?: "ambilight"; set(v) = p.edit().putString("mode", v).apply()
+    var mode: String
+        get() = p.getString("mode", "ambilight") ?: "ambilight"
+        set(v) {
+            val e = p.edit().putString("mode", v)
+            if (v == "ambilight" || v == "always") e.putString("last_active_mode", v)
+            e.apply()
+        }
+
+    /**
+     * Toggles or explicitly sets sync mode while remembering the last active mode.
+     * Accepts `null`/blank/`"toggle"`, `"on"`/`"resume"`, `"off"`/`"pause"`, `"ambilight"`, or `"always"`.
+     */
+    fun toggleMode(requestedMode: String? = null): String {
+        val norm = requestedMode?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+        val current = mode
+        val next = when (norm) {
+            "", "toggle" -> if (current == "off") lastActiveMode else "off"
+            "off", "pause" -> "off"
+            "on", "resume" -> lastActiveMode
+            "ambilight", "always" -> norm
+            else -> throw IllegalArgumentException("invalid mode or action")
+        }
+        val e = p.edit().putString("mode", next)
+        if (next == "off" && (current == "ambilight" || current == "always")) {
+            e.putString("last_active_mode", current)
+        } else if (next == "ambilight" || next == "always") {
+            e.putString("last_active_mode", next)
+        }
+        e.apply()
+        return next
+    }
     var smoothingMs: Int
         get() = p.getInt("smoothing_ms", 300).coerceIn(0, 3000)
         set(v) = p.edit().putInt("smoothing_ms", v.coerceIn(0, 3000)).apply()

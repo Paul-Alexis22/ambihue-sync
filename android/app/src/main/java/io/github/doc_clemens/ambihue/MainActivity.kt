@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -33,19 +34,26 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * TV screen: display only. A QR code leads to the phone web app, where setup and all settings happen.
+ * TV screen: QR code setup + status display, with optional D-pad quick actions
+ * (Pause/Resume, cycle preset, regenerate QR code) once pairing is ready.
  */
 class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var title: TextView
     private lateinit var subtitle: TextView
     private lateinit var pill: TextView
+    private lateinit var actionsRow: LinearLayout
+    private lateinit var btnToggle: TextView
+    private lateinit var btnPreset: TextView
+    private lateinit var btnRotate: TextView
     private lateinit var url: TextView
     private lateinit var qr: ImageView
     private lateinit var gradientView: GradientView
     private var shownUrl: String? = null
     private var cachedIp: String? = null
     private var cachedIpAtMs: Long = 0L
+    private var rotateConfirmUntilMs: Long = 0L
+    private var actionsFocusedOnce = false
     private val ui = Handler(Looper.getMainLooper())
     private val t = Net::t
 
@@ -70,13 +78,48 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(8), dp(16), dp(8))
             background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(Color.argb(60, 255, 255, 255)) }
         }
-        url = text(15f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(28), 0, 0) }
+        btnToggle = actionButton(::dp).apply {
+            setOnClickListener {
+                prefs.toggleMode()
+                SyncService.poke()
+                refresh()
+            }
+        }
+        btnPreset = actionButton(::dp).apply {
+            setOnClickListener {
+                Presets.cyclePreset(prefs)
+                refresh()
+            }
+        }
+        btnRotate = actionButton(::dp).apply {
+            setOnClickListener {
+                val now = SystemClock.elapsedRealtime()
+                if (now < rotateConfirmUntilMs) {
+                    rotateConfirmUntilMs = 0L
+                    prefs.rotateWebToken()
+                } else {
+                    rotateConfirmUntilMs = now + ROTATE_CONFIRM_MS
+                }
+                refresh()
+            }
+        }
+        actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(18), 0, 0)
+            addView(btnToggle, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
+            addView(btnPreset, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
+            addView(btnRotate, LinearLayout.LayoutParams(-2, -2))
+        }
+        url = text(15f, Color.argb(170, 255, 255, 255)).apply { setPadding(0, dp(24), 0, 0) }
 
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(text(18f, Color.argb(190, 255, 255, 255)).apply { text = getString(R.string.app_name); letterSpacing = 0.08f; setPadding(0, 0, 0, dp(10)) })
             addView(title); addView(subtitle)
             addView(FrameLayout(this@MainActivity).apply { setPadding(0, dp(28), 0, 0); addView(pill, FrameLayout.LayoutParams(-2, -2)) })
+            addView(actionsRow)
             addView(url)
         }
 
@@ -107,6 +150,38 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun actionButton(dp: (Int) -> Int): TextView {
+        val focused = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.argb(115, 255, 255, 255))
+            setStroke(dp(2), Color.WHITE)
+        }
+        val normal = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.argb(42, 255, 255, 255))
+            setStroke(dp(1), Color.argb(70, 255, 255, 255))
+        }
+        val bg = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(android.R.attr.state_pressed), focused)
+            addState(intArrayOf(), normal)
+        }
+        return TextView(this).apply {
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            background = bg
+            isFocusable = true
+            isFocusableInTouchMode = false
+            isClickable = true
+            setOnFocusChangeListener { v, hasFocus ->
+                val s = if (hasFocus) 1.05f else 1.0f
+                v.animate().scaleX(s).scaleY(s).setDuration(120L).start()
+            }
+        }
+    }
+
     private fun text(size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         textSize = size; setTextColor(color)
         typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
@@ -122,6 +197,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         visible = false
+        rotateConfirmUntilMs = 0L
         ui.removeCallbacks(refreshRunnable)
         gradientView.pauseAnim()
         super.onPause()
@@ -151,12 +227,18 @@ class MainActivity : Activity() {
             title.text = t("Pas de réseau", "No network")
             subtitle.text = t("Connectez le téléviseur au Wi-Fi ou par câble Ethernet.", "Connect the TV to your Wi-Fi or LAN.")
             pill.visibility = View.GONE
+            actionsRow.visibility = View.GONE
+            actionsFocusedOnce = false
+            rotateConfirmUntilMs = 0L
             return
         }
         if (!prefs.ready) {
             title.text = t("Bienvenue", "Welcome")
             subtitle.text = t("Scannez le QR code avec votre téléphone\npour démarrer la configuration.", "Scan the QR code with your phone\nto start the setup.")
             pill.visibility = View.GONE
+            actionsRow.visibility = View.GONE
+            actionsFocusedOnce = false
+            rotateConfirmUntilMs = 0L
             return
         }
         title.text = t("Tout est prêt", "All set")
@@ -168,6 +250,32 @@ class MainActivity : Activity() {
             SyncService.status.get() == SyncService.Status.ERROR -> "!  " + SyncService.lastError.get().take(60)
             else -> "○  " + t("Prêt – en attente d'Ambilight", "Ready – waiting for Ambilight")
         }
+        val wasHidden = actionsRow.visibility != View.VISIBLE
+        actionsRow.visibility = View.VISIBLE
+        btnToggle.text = if (prefs.mode == "off") {
+            "▶  " + t("Reprendre", "Resume")
+        } else {
+            "⏸  " + t("Pause", "Pause")
+        }
+        val activePresetId = Presets.resolveActivePreset(prefs)
+        val activePreset = Presets.find(activePresetId, prefs.customPresets)
+        val presetText = if (activePreset != null) {
+            t("✦  ${activePreset.nameFr}", "✦  ${activePreset.nameEn}")
+        } else {
+            t("✦  Personnalisé", "✦  Custom")
+        }
+        btnPreset.text = presetText
+        val now = SystemClock.elapsedRealtime()
+        if (now >= rotateConfirmUntilMs) rotateConfirmUntilMs = 0L
+        btnRotate.text = if (rotateConfirmUntilMs > 0L) {
+            "!  " + t("Confirmer ?", "Confirm?")
+        } else {
+            "↻  " + t("Nouveau QR", "New QR")
+        }
+        if (wasHidden && !actionsFocusedOnce) {
+            actionsFocusedOnce = true
+            btnToggle.requestFocus()
+        }
     }
 
     override fun onDestroy() {
@@ -176,6 +284,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val ROTATE_CONFIRM_MS = 5000L
         @Volatile var visible = false
 
         /** QR code with round dots and rounded finder patterns. */
