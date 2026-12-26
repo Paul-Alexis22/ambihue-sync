@@ -23,7 +23,7 @@ sans PC, sans boîtier supplémentaire, sans cloud.
 - **Bandeaux lumineux Gradient.** Prise en charge *Rapide* (3 segments via le flux Entertainment) ou *Précis* (5 points de couleur), centrés automatiquement sous la TV.
 - **Console de diagnostic.** Mesures en direct (cadence, latence, état des lectures, journal des erreurs récentes) et copie rapide du rapport.
 - **Automatisation & raccourcis.** Point d'entrée `POST /api/toggle` avec générateur de commandes prêt à copier pour **Android**, **Home Assistant** et `curl`.
-- **Sécurité locale renforcée.** Page accessible uniquement sur le réseau local avec jeton CSPRNG renouvelable, protection SSRF, en-têtes CSP à empreinte SHA-256, Fetch Metadata, contrôle strict des méthodes et tailles de requêtes, et exclusion des sauvegardes Android automatiques.
+- **Sécurité locale renforcée.** Page accessible uniquement sur le réseau local avec jeton CSPRNG renouvelable, protection SSRF, en-têtes CSP à empreinte SHA-256 avec Trusted Types (`require-trusted-types-for 'script'`), interface construite sans aucun `.innerHTML` (zéro injection DOM), Fetch Metadata, contrôle strict des méthodes et tailles de requêtes, et exclusion des sauvegardes Android automatiques.
 
 ## Prérequis
 
@@ -71,6 +71,11 @@ Pour ajuster les réglages plus tard, ouvrez l'application sur la TV et scannez 
 > **Astuce placement :** l'aperçu *Salon 2.5D* reprend automatiquement la position de chaque lampe configurée dans votre *Espace de divertissement* Philips Hue. Si une lampe semble légèrement décalée par rapport à la réalité, déplacez-la dans l'application Philips Hue et la nouvelle position apparaîtra immédiatement dans AmbiHue Sync.
 
 ## Historique des versions
+
+### `v0.7.1`
+- **Durcissement sécurité complet de l'interface web (zéro `.innerHTML`)** : suppression totale des insertions HTML par chaîne de caractères dans toute l'application (assistant de configuration, 4 onglets, courbe de réponse, console de diagnostic, lampes, profils et Salon 2.5D). Tous les éléments et formes SVG sont désormais créés nativement via les API DOM/SVG (`createElement`, `createElementNS`, `textContent`, `replaceChildren`), rendant toute injection DOM/XSS structurellement impossible — même face à des noms de lampes, d'espaces ou de profils contenant des caractères spéciaux.
+- **Activation de Trusted Types dans la CSP** : `WebConfig` envoie désormais `require-trusted-types-for 'script'` en plus de l'empreinte SHA-256 du script unique, afin que le navigateur bloque nativement toute régression future.
+- **Tests anti-XSS statiques** : ajout dans `WebConfigIntegrationTest` de vérifications automatiques garantissant l'absence de tout sink DOM XSS (`.innerHTML`, `.outerHTML`, `insertAdjacentHTML`, `DOMParser`, `document.write`, `eval`, `new Function`) et la présence de `require-trusted-types-for 'script'`.
 
 ### `v0.7.0`
 - **Salon 2.5D fidèle en 4 vues** : ajout de la vue **Angle 3/4** en plus de *Pièce 2.5D*, *Face* et *Dessus*, avec représentation détaillée du salon (canapé velours côtelé beige à 2 assises avec méridienne et traversin, table basse haricot en chêne à 3 pieds, meuble TV à lattes, carrelage à 45°, fenêtre asymétrique et porte-fenêtre à gauche, pièce ouverte à droite, 2 appliques symétriques à 4 spots mur TV / mur arrière).

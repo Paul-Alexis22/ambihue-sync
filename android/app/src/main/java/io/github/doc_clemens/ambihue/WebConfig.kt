@@ -672,7 +672,8 @@ class WebConfig(
                 "'none'"
             }
             return "default-src 'none'; script-src $scriptSrc; style-src 'unsafe-inline'; img-src 'self' data:; " +
-                "connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+                "connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; " +
+                "form-action 'self'; require-trusted-types-for 'script'"
         }
 
         val MANIFEST_JSON: String = """
