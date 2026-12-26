@@ -19,7 +19,7 @@ sans PC, sans boîtier supplémentaire, sans cloud.
   - Export et import de la configuration au format JSON.
   - Contrôles individuels par lampe (activation et gain) et bouton **Identifier** pour faire clignoter une lampe et la repérer immédiatement.
   - Courbe de réponse lumineuse interactive, option *Préserver les teintes* (> 100 %), plancher noir OLED avec teinte chaude et mode nuit automatique.
-- **Aperçu en direct « Salon 2.5D ».** Visualisation en temps réel de la TV, du halo Ambilight et de vos lampes placées d'après les vraies coordonnées 3D `(x, y, z)` de votre espace Philips Hue. Trois vues disponibles (*Pièce 2.5D*, *Face*, *Dessus*), bandeaux multi-segments affichés en ruban dégradé continu, indicateur des lampes désactivées et pastilles cliquables pour faire clignoter chaque lampe.
+- **Aperçu en direct « Salon 2.5D ».** Visualisation fidèle en temps réel de votre salon, de la TV, du halo Ambilight et de vos lampes placées d'après les vraies coordonnées 3D `(x, y, z)` de votre espace Philips Hue. Quatre vues disponibles (*Pièce 2.5D*, *Angle 3/4*, *Face*, *Dessus*), moteur optimisé en 2 couches (décor construit une seule fois, seules les lumières changent en direct), bandeaux multi-segments en ruban dégradé continu, indicateur des lampes désactivées et pastilles cliquables pour faire clignoter chaque lampe.
 - **Bandeaux lumineux Gradient.** Prise en charge *Rapide* (3 segments via le flux Entertainment) ou *Précis* (5 points de couleur), centrés automatiquement sous la TV.
 - **Console de diagnostic.** Mesures en direct (cadence, latence, état des lectures, journal des erreurs récentes) et copie rapide du rapport.
 - **Automatisation & raccourcis.** Point d'entrée `POST /api/toggle` avec générateur de commandes prêt à copier pour **Android**, **Home Assistant** et `curl`.
@@ -71,6 +71,11 @@ Pour ajuster les réglages plus tard, ouvrez l'application sur la TV et scannez 
 > **Astuce placement :** l'aperçu *Salon 2.5D* reprend automatiquement la position de chaque lampe configurée dans votre *Espace de divertissement* Philips Hue. Si une lampe semble légèrement décalée par rapport à la réalité, déplacez-la dans l'application Philips Hue et la nouvelle position apparaîtra immédiatement dans AmbiHue Sync.
 
 ## Historique des versions
+
+### `v0.7.0`
+- **Salon 2.5D fidèle en 4 vues** : ajout de la vue **Angle 3/4** en plus de *Pièce 2.5D*, *Face* et *Dessus*, avec représentation détaillée du salon (canapé velours côtelé beige à 2 assises avec méridienne et traversin, table basse haricot en chêne à 3 pieds, meuble TV à lattes, carrelage à 45°, fenêtre asymétrique et porte-fenêtre à gauche, pièce ouverte à droite, 2 appliques symétriques à 4 spots mur TV / mur arrière).
+- **Ancrage hybride intelligent** : les 4 ampoules murales s'alignent proprement sur les spots des 2 appliques, et toute ampoule déplacée (ou toute nouvelle lampe / bandeau Gradient) se détache automatiquement vers ses vraies coordonnées 3D Hue en direct ; l'indicateur « Mur arrière » se masque automatiquement s'il n'y a plus d'ampoule arrière.
+- **Optimisation 2 couches** : le décor et le mobilier ne sont construits qu'une seule fois au changement de vue ; les rafraîchissements en direct (toutes les 450 ms) ne mettent à jour que les halos, les ampoules et les couleurs des pastilles en place, avec gestionnaires de clic délégués.
 
 ### `v0.6.0`
 - **Navigation par barre inférieure à 4 onglets** : fin du long défilement unique — accès direct au pouce à *Accueil* (état, Pause/Reprendre, Salon 2.5D, profils, déclenchement), *Couleurs* (luminosité, courbe, bandeau LED, mode nuit, réglages fins), *Lampes* (espace, taille TV, réglages et identification par lampe) et *Système* (diagnostic, raccourcis, sauvegarde JSON, connexions, aide).
