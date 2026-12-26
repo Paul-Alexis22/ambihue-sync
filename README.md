@@ -13,7 +13,7 @@ sans PC, sans boîtier supplémentaire, sans cloud.
 - **Suit l'Ambilight automatiquement.** Allumez l'Ambilight et vos lampes Hue suivent l'image (~25 images/s, transitions douces et réactivité sur les changements de scène). Éteignez-le (ou la TV) et Hue reprend la main en restaurant votre scène précédente.
 - **Interface bilingue Français / Anglais.** Détection automatique sur la TV et sur la page web de réglage.
 - **Pilotage à la télécommande sur la TV.** 3 boutons accessibles aux flèches directement sur l'écran d'accueil : *Pause / Reprendre*, *Changer de profil* et *Renouveler le QR code* (confirmation en 2 étapes).
-- **Assistant et réglages sur téléphone.** Scannez le QR code affiché sur la TV pour configurer votre pont Hue, votre espace de divertissement et la taille du téléviseur. La page est servie localement par la TV et protégée par un jeton secret.
+- **Assistant et réglages sur téléphone.** Scannez le QR code affiché sur la TV pour configurer votre pont Hue, votre espace de divertissement et la taille du téléviseur. L'interface web locale (protégée par jeton secret) s'organise autour d'une **barre de navigation en 4 onglets** (*Accueil*, *Couleurs*, *Lampes*, *Système*) au style **Ambilight** (fond sombre cinéma ou clair, filet spectral discret et halo d'ambiance diffus adapté en direct aux bords de la TV).
 - **Profils et réglages avancés.**
   - Profils prédéfinis (*Cinéma*, *Jeux / Sport*, *Soirée douce*, *Nuit*, *Standard*) et profils personnalisés.
   - Export et import de la configuration au format JSON.
@@ -71,6 +71,11 @@ Pour ajuster les réglages plus tard, ouvrez l'application sur la TV et scannez 
 > **Astuce placement :** l'aperçu *Salon 2.5D* reprend automatiquement la position de chaque lampe configurée dans votre *Espace de divertissement* Philips Hue. Si une lampe semble légèrement décalée par rapport à la réalité, déplacez-la dans l'application Philips Hue et la nouvelle position apparaîtra immédiatement dans AmbiHue Sync.
 
 ## Historique des versions
+
+### `v0.6.0`
+- **Navigation par barre inférieure à 4 onglets** : fin du long défilement unique — accès direct au pouce à *Accueil* (état, Pause/Reprendre, Salon 2.5D, profils, déclenchement), *Couleurs* (luminosité, courbe, bandeau LED, mode nuit, réglages fins), *Lampes* (espace, taille TV, réglages et identification par lampe) et *Système* (diagnostic, raccourcis, sauvegarde JSON, connexions, aide).
+- **Habillage « Ambilight Cinéma »** : palette sombre cinéma / claire lisible, accent bleu azur lumineux, filet spectral Ambilight discret en bordure de barre, courbe de réponse colorée en dégradé Ambilight et halo d'ambiance diffus en haut de page qui reflète en temps réel les bords gauche et droit de la TV sur *Accueil*.
+- **Interrogation réseau strictement à la demande** : la lecture en direct du Salon 2.5D s'arrête dès que vous quittez l'onglet *Accueil* ou passez la page en arrière-plan (idem pour le diagnostic hors onglet *Système*).
 
 ### `v0.5.2`
 - **Nouvel aperçu en direct « Salon 2.5D »** : rendu en perspective sobre et lisible sur fond anthracite mat avec halo Ambilight diffus autour du téléviseur (bascule *Pièce 2.5D*, *Face*, *Dessus*).

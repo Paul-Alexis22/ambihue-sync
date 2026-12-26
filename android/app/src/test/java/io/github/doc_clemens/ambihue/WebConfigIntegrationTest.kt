@@ -764,11 +764,19 @@ class WebConfigIntegrationTest {
                 return Triple(code, hdrs, text)
             }
 
-            // GET / serves real index.html with Salon 2.5D markup & SHA-256 CSP
+            // GET / serves real index.html with Salon 2.5D, 4-tab Ambilight navigation & SHA-256 CSP
             val (htmlCode, htmlHdrs, htmlBody) = lreq("GET", "/", token = null)
             assertEquals(200, htmlCode)
             assertTrue("Expected Pièce 2.5D in index.html", htmlBody.contains("Pièce 2.5D"))
             assertTrue("Expected live-pills in index.html", htmlBody.contains("live-pills"))
+            assertTrue("Expected fixed bottom tabbar in index.html", htmlBody.contains("""id="tabbar"""") && htmlBody.contains("""role="tablist""""))
+            for (panel in listOf("home", "colors", "lights", "system")) {
+                assertTrue("Expected tab panel $panel in index.html", htmlBody.contains("""data-panel="$panel""""))
+            }
+            assertTrue("Expected Ambilight aura backdrop in index.html", htmlBody.contains("ambi-aura") && htmlBody.contains("--ambi-grad"))
+            assertEquals("Expected strictly 1 <script> tag", 1, Regex("<script\\b", RegexOption.IGNORE_CASE).findAll(htmlBody).count())
+            assertEquals("Expected strictly 1 </script> tag", 1, Regex("</script>", RegexOption.IGNORE_CASE).findAll(htmlBody).count())
+            assertFalse("Unexpected inline on*= handler in index.html", Regex("""\son[a-z]+\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(htmlBody))
             val csp = htmlHdrs["content-security-policy"] ?: ""
             assertTrue("Expected sha256 CSP header, got: $csp", csp.contains("'sha256-"))
             assertTrue("Expected style-src unsafe-inline for pill swatches, got: $csp", csp.contains("style-src 'unsafe-inline'"))

@@ -6,7 +6,7 @@ Concise onboarding guide for AI coding assistants starting from a blank conversa
 
 - **What it is:** AmbiHue Sync is a lightweight Android TV / Google TV app (Kotlin, `minSdk 26`, `targetSdk 34`, JDK 17) for Philips Ambilight TVs. It reads Ambilight edge colours directly from the TV over the local Philips JointSpace API and streams them to Philips Hue lights using Hue Entertainment API v2 (DTLS 1.2 PSK over UDP 2100) plus optional CLIP v2 REST updates for 5-point Gradient strips. **100% local LAN — no PC, no hub, no cloud.**
 - **Repository:** `Paul-Alexis22/ambihue-sync` (fork of `doc-clemens/ambihue-sync`). Active branch: `feature/adaptation`. Package: `io.github.doc_clemens.ambihue`.
-- **Release history:** `v0.1.0` (FR localization, prototype tuning, HTTPS safety), `v0.2.0` (presets, JSON export/import, per-light controls, OLED black floor, night mode, test suite), `v0.3.0` (diagnostics console, interactive response curve, preserve hue, Pause/Resume, PWA, QR token rotation), `v0.4.0` (security hardening, stability & hot-loop performance), `v0.5.0` (TV D-pad controls, `POST /api/toggle` + shortcut generator, `GET /api/live`, `POST /api/lights/identify`), `v0.5.1` (3D Hue `(x, y, z)` coords + top-down view), and `v0.5.2` (**Salon 2.5D** visualizer, watched-only automatic live Hue layout refresh, `channel_id`-ordered multi-segment strips, French changelog & `AGENTS.md`).
+- **Release history:** `v0.1.0` (FR localization, prototype tuning, HTTPS safety), `v0.2.0` (presets, JSON export/import, per-light controls, OLED black floor, night mode, test suite), `v0.3.0` (diagnostics console, interactive response curve, preserve hue, Pause/Resume, PWA, QR token rotation), `v0.4.0` (security hardening, stability & hot-loop performance), `v0.5.0` (TV D-pad controls, `POST /api/toggle` + shortcut generator, `GET /api/live`, `POST /api/lights/identify`), `v0.5.1` (3D Hue `(x, y, z)` coords + top-down view), `v0.5.2` (**Salon 2.5D** visualizer, watched-only automatic live Hue layout refresh, `channel_id`-ordered multi-segment strips, French changelog & `AGENTS.md`), and `v0.6.0` (4-tab bottom navigation bar, Ambilight Cinema theme with live dual-tone `.ambi-aura` backdrop, watched-only tab polling).
 - **Owner preferences & rules:**
   - Respond in clear, concise **French** (limit technical jargon when explaining user-facing features). UI is bilingual FR/EN (auto-detected). `README.md` is in French.
   - **No Apple ecosystem:** the owner does not use Apple products. Do not propose or mention iOS, Siri, HomeKit, macOS, or `brew`. Automation/shortcuts target **Android**, **Home Assistant**, and `curl`; install docs cover Windows/Linux ADB.
@@ -27,7 +27,7 @@ android/
   app/src/main/AndroidManifest.xml          # Foreground service (specialUse), TV launcher
   app/src/main/res/xml/backup_rules.xml     # Excludes sensitive prefs from Android Auto Backup
   app/src/main/res/xml/data_extraction_rules.xml
-  app/src/main/assets/web/index.html        # Single-file embedded phone UI (wizard, settings, curve, Salon 2.5D)
+  app/src/main/assets/web/index.html        # Single-file embedded phone UI (wizard, 4-tab Ambilight settings, curve, Salon 2.5D)
   app/src/main/java/io/github/doc_clemens/ambihue/
     MainActivity.kt                         # TV screen: QR code + 3 D-pad buttons (Pause/Resume, Preset, 2-step QR rotate)
     SyncService.kt                          # Foreground service, reader thread, ambihue-layout watcher, DTLS/REST loop
@@ -71,7 +71,10 @@ android/
      - `NONE` → no-op.
 3. **Embedded phone UI (`WebConfig.kt` + `index.html`):**
    - Served over HTTP on the LAN; requires the secret QR token (`?t=...` saved to `localStorage`, sent via `X-Token`).
-   - Includes the **Salon 2.5D** live visualizer (default `iso` view + `front` + `room` switcher), dark matte stage `#10121a`, diffused Ambilight wall-wash, real 3D bulb positions, vertical height stems & floor anchors, continuous multi-segment strip ribbons, dimmed/slashed disabled lamps, and clickable pills below the SVG.
+   - Organized as a **4-tab fixed bottom bar** (`#tabbar` outside `<main>`, `role="tablist"` with roving `tabindex` & `ArrowLeft`/`ArrowRight`/`Home`/`End` support): **Accueil** (`home`), **Couleurs** (`colors`), **Lampes** (`lights`), and **Système** (`system`); hidden on wizard screens.
+   - **Ambilight Cinema styling:** deep obsidian dark (`#0b0d14` / `#141824`) + crisp light (`#f4f6fa` / `#ffffff`), luminous cyan-azure accent (`#2bb8ff` / `#0074cc`), 2 px `--ambi-grad` spectrum hairline on the bottom bar, Ambilight gradient response curve (`#curve-ambi`), and subtle `.ambi-aura` dual-tone top wall-wash synced live to TV left/right edges while on `home`.
+   - **Watched-only tab polling:** `liveTimer` (`/api/live` every 450 ms) runs **only** while on `home` and `!document.hidden` (stopping immediately on tab switch / backgrounding and discarding stale in-flight responses so `ambihue-layout` stays idle); `diagTimer` runs only on `system` when `#diag-det` is open and visible; `lights` auto-loads `/api/lights` on first visit.
+   - Includes the **Salon 2.5D** live visualizer (default `iso` view + `front` + `room` switcher), dark matte stage `#0f121b`, diffused Ambilight wall-wash, real 3D bulb positions, vertical height stems & floor anchors, continuous multi-segment strip ribbons, dimmed/slashed disabled lamps, and clickable pills below the SVG.
 
 ## 4. Embedded Web API (`WebConfig.kt`)
 
@@ -106,4 +109,4 @@ gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
 
 - **Current baseline:** `80/80` unit & integration tests passing, `0` lint errors (`16` pre-existing warnings), release APK written to `android/app/build/outputs/apk/release/app-release.apk`.
 - **Release signing & CI:** `.github/workflows/build.yml` builds on pushes to `main` / `feature/adaptation` and tags `v*`, attaches `AmbiHueSync.apk` to GitHub Releases on `v*` tags, and reads optional `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD` env vars (falls back to a debug key locally / on forks).
-- **When editing `index.html`:** verify strictly `1 <script>` / `1 </script>`, `0` inline `on*=` attributes, JS syntax via `node` / `vm.Script`, XSS escaping, verbatim trailing-space names, and Salon 2.5D behaviour (`iso`, `front`, `room`, dynamic moves, multi-segment strips, disabled lamps, idle/waiting states).
+- **When editing `index.html`:** verify strictly `1 <script>` / `1 </script>`, `0` inline `on*=` attributes, `0` Apple references, JS syntax via `node` / `vm.Script`, XSS escaping, verbatim trailing-space names, 4-tab bottom bar + keyboard navigation + watched-only `liveTimer`/`diagTimer` polling, `.ambi-aura` live updates/reset, and Salon 2.5D behaviour (`iso`, `front`, `room`, dynamic moves, multi-segment strips, disabled lamps, idle/waiting states).

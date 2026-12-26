@@ -4,83 +4,101 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0071e3" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d14" media="(prefers-color-scheme: dark)">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>AmbiHue Sync</title>
 <style>
 :root{
-  --bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--muted:#6e6e73;--line:#e5e5ea;--accent:#0071e3;--accent2:#5e5ce6;
-  --ok:#30c15a;--warn:#ff9f0a;--err:#ff3b30;--field:#f2f2f7;--shadow:0 1px 2px rgba(0,0,0,.04),0 8px 28px rgba(0,0,0,.06);
+  --bg:#f4f6fa;--card:#ffffff;--text:#121826;--muted:#58647a;--line:rgba(18,24,38,.09);
+  --accent:#0074cc;--accent-ink:#ffffff;--warm:#df6d20;
+  --ambi-l:#ff6e4a;--ambi-r:#29b6f6;
+  --ambi-grad:linear-gradient(90deg,#ff6e4a 0%,#ffb142 32%,#29c7ff 68%,#4d88ff 100%);
+  --bar:rgba(255,255,255,.92);--aura-op:.13;
+  --ok:#1f9d4c;--warn:#c77b00;--err:#d92d20;--field:#eaeef6;
+  --shadow:0 1px 2px rgba(12,18,32,.05),0 8px 26px rgba(12,18,32,.06);
 }
 @media (prefers-color-scheme:dark){:root{
-  --bg:#000;--card:#1c1c1e;--text:#f5f5f7;--muted:#98989d;--line:#2c2c2e;--accent:#0a84ff;--accent2:#7d7aff;--field:#2c2c2e;--shadow:none;
+  --bg:#0b0d14;--card:#141824;--text:#f3f6fc;--muted:#95a0b8;--line:rgba(255,255,255,.09);
+  --accent:#2bb8ff;--accent-ink:#05131f;--warm:#ff8a4c;
+  --bar:rgba(15,19,30,.90);--aura-op:.22;
+  --ok:#30d158;--warn:#ffb340;--err:#ff453a;--field:#1c2233;
+  --shadow:0 8px 26px rgba(0,0,0,.28);
 }}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 button,input,select,textarea{font-family:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.btn{min-height:54px}
-html,body{margin:0;background:var(--bg);color:var(--text);font:17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
-main{max-width:520px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 20px) 20px calc(env(safe-area-inset-bottom) + 32px)}
-h1{font-size:34px;line-height:1.12;letter-spacing:-.02em;margin:8px 0 10px;font-weight:700}
-h2{font-size:22px;letter-spacing:-.01em;margin:28px 0 10px;font-weight:600}
-p{margin:0 0 14px;color:var(--muted)}
-.eyebrow{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
-.progress{display:flex;gap:6px;margin:6px 0 26px}
+.btn{min-height:52px}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16.5px/1.46 system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.ambi-aura{
+  position:fixed;inset:0 0 auto 0;height:260px;pointer-events:none;z-index:0;opacity:var(--aura-op);
+  background:
+    radial-gradient(62% 85% at 14% 0%,var(--ambi-l) 0%,transparent 72%),
+    radial-gradient(62% 85% at 86% 0%,var(--ambi-r) 0%,transparent 72%);
+  transition:opacity .5s ease;
+}
+main{position:relative;z-index:1;max-width:520px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 16px) 18px calc(env(safe-area-inset-bottom) + 32px)}
+main.has-tabbar{padding-bottom:calc(env(safe-area-inset-bottom) + 92px)}
+h1{font-size:30px;line-height:1.12;letter-spacing:-.02em;margin:4px 0 10px;font-weight:700}
+h2{font-size:13px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin:20px 2px 8px;font-weight:700}
+p{margin:0 0 12px;color:var(--muted)}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.eyebrow::before{content:"";width:18px;height:3px;border-radius:999px;background:var(--ambi-grad);display:inline-block}
+.progress{display:flex;gap:6px;margin:6px 0 24px}
 .progress i{flex:1;height:4px;border-radius:2px;background:var(--line);transition:background .4s}
-.progress i.on{background:var(--accent)}
-.card{background:var(--card);border-radius:18px;padding:18px;margin:14px 0;box-shadow:var(--shadow)}
-.btn{display:block;width:100%;border:0;border-radius:14px;padding:16px;font-family:inherit;font-weight:600;font-size:18px;line-height:1.2;background:var(--accent);color:#fff;margin-top:14px;cursor:pointer;transition:transform .12s,opacity .2s}
+.progress i.on{background:var(--ambi-grad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:12px 0;box-shadow:var(--shadow)}
+.btn{display:block;width:100%;border:0;border-radius:14px;padding:15px;font-family:inherit;font-weight:600;font-size:17px;line-height:1.2;background:var(--accent);color:var(--accent-ink);margin-top:12px;cursor:pointer;transition:transform .12s,opacity .2s}
 .btn:active{transform:scale(.98)}
 .btn[disabled]{opacity:.4}
 .btn.ghost{background:transparent;color:var(--accent)}
 .btn.soft{background:var(--field);color:var(--text)}
-.btn.danger{background:transparent;color:var(--err)}
-.btn.sm{width:auto;margin:0;min-height:40px;padding:8px 13px;font-size:15px;border-radius:11px}
+.btn.danger{background:transparent;color:var(--err);border:1px solid var(--line)}
+.btn.sm{width:auto;margin:0;min-height:40px;padding:8px 14px;font-size:15px;border-radius:11px}
 .btn.xs{width:auto;margin:0;min-height:32px;padding:5px 10px;font-size:13px;border-radius:9px;flex:none}
 .btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .btn-row .btn{flex:1;min-width:92px;margin-top:0;min-height:44px;padding:10px 12px;font-size:15px}
 .row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
 .row .grow{flex:1;min-width:0}
-.row small{display:block;color:var(--muted);font-size:14px}
+.row small{display:block;color:var(--muted);font-size:13.5px}
 .status-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
-input[type=number],input[type=text],input[type=tel],input[type=time],select,textarea{font:inherit;font-size:16px;padding:11px 12px;border-radius:11px;border:0;background:var(--field);color:var(--text);width:100%}
+input[type=number],input[type=text],input[type=tel],input[type=time],select,textarea{font:inherit;font-size:16px;padding:11px 12px;border-radius:11px;border:1px solid var(--line);background:var(--field);color:var(--text);width:100%}
 input[type=time]{width:auto;min-width:112px}
-textarea.json-box{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.45;min-height:140px;resize:vertical}
+textarea.json-box{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;line-height:1.45;min-height:132px;resize:vertical}
 input.short{width:96px;text-align:right}
 input.pin:focus{outline:2px solid var(--accent)}
 input.pin{font-size:34px;letter-spacing:.35em;text-align:center;font-weight:600;padding:16px}
 input[type=range]{width:100%;accent-color:var(--accent);margin-top:6px}
-.switch{position:relative;width:51px;height:31px;flex:none;display:inline-block}
+.switch{position:relative;width:50px;height:30px;flex:none;display:inline-block}
 .switch input{opacity:0;width:100%;height:100%;margin:0;position:absolute;inset:0;cursor:pointer;z-index:2}
-.switch span{position:absolute;inset:0;background:var(--line);border-radius:31px;transition:.25s;pointer-events:none}
-.switch span:before{content:"";position:absolute;width:27px;height:27px;left:2px;top:2px;background:#fff;border-radius:50%;transition:.25s;box-shadow:0 2px 4px rgba(0,0,0,.2)}
-.switch input:checked+span{background:var(--ok)}
+.switch span{position:absolute;inset:0;background:var(--field);border:1px solid var(--line);border-radius:30px;transition:.25s;pointer-events:none}
+.switch span:before{content:"";position:absolute;width:24px;height:24px;left:2px;top:2px;background:#fff;border-radius:50%;transition:.25s;box-shadow:0 2px 4px rgba(0,0,0,.25)}
+.switch input:checked+span{background:var(--ok);border-color:var(--ok)}
 .switch input:checked+span:before{transform:translateX(20px)}
 .switch input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
-.seg{display:flex;background:var(--field);border-radius:11px;padding:3px}
-.seg button{flex:1;border:0;background:transparent;color:var(--text);font-family:inherit;font-weight:500;font-size:16px;line-height:1.2;padding:9px 4px;border-radius:9px;cursor:pointer}
-.seg button.on{background:var(--card);box-shadow:0 1px 3px rgba(0,0,0,.15);font-weight:600}
+.seg{display:flex;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:3px;gap:2px}
+.seg button{flex:1;border:0;background:transparent;color:var(--muted);font-family:inherit;font-weight:500;font-size:14.5px;line-height:1.2;padding:9px 4px;border-radius:9px;cursor:pointer;transition:background .15s,color .15s}
+.seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 4px rgba(0,0,0,.18);font-weight:600}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip-wrap{display:inline-flex;align-items:stretch;border-radius:12px;background:var(--field);overflow:hidden}
-.chip-wrap.on{background:var(--accent)}
-.chip{border:0;background:transparent;color:var(--text);font-weight:500;font-size:15px;padding:9px 13px;min-height:40px;cursor:pointer}
-.chip-wrap.on .chip{color:#fff;font-weight:600}
-.chip-del{border:0;background:transparent;color:var(--muted);font-size:17px;line-height:1;padding:0 10px 0 4px;min-width:30px;cursor:pointer}
-.chip-wrap.on .chip-del{color:rgba(255,255,255,.85)}
-.choice{display:flex;align-items:center;gap:14px;width:100%;text-align:left;border:2px solid transparent;background:var(--card);border-radius:16px;padding:16px;margin:10px 0;box-shadow:var(--shadow);font:inherit;color:inherit;cursor:pointer}
+.chip-wrap{display:inline-flex;align-items:stretch;border-radius:999px;background:var(--field);border:1px solid var(--line);overflow:hidden}
+.chip-wrap.on{background:var(--accent);border-color:var(--accent)}
+.chip{border:0;background:transparent;color:var(--text);font-weight:500;font-size:14.5px;padding:8px 14px;min-height:38px;cursor:pointer}
+.chip-wrap.on .chip{color:var(--accent-ink);font-weight:600}
+.chip-del{border:0;background:transparent;color:var(--muted);font-size:17px;line-height:1;padding:0 11px 0 4px;min-width:30px;cursor:pointer}
+.chip-wrap.on .chip-del{color:var(--accent-ink);opacity:.82}
+.choice{display:flex;align-items:center;gap:14px;width:100%;text-align:left;border:2px solid var(--line);background:var(--card);border-radius:16px;padding:16px;margin:10px 0;box-shadow:var(--shadow);font:inherit;color:inherit;cursor:pointer}
 .choice.on{border-color:var(--accent)}
 .choice .dot{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);flex:none}
 .choice.on .dot{border:7px solid var(--accent)}
 .steps{counter-reset:s;list-style:none;padding:0;margin:0}
 .steps li{counter-increment:s;position:relative;padding:12px 0 12px 46px;border-top:1px solid var(--line)}
 .steps li:first-child{border-top:0}
-.steps li:before{content:counter(s);position:absolute;left:0;top:12px;width:30px;height:30px;border-radius:50%;background:var(--accent);color:#fff;font-weight:600;font-size:15px;display:flex;align-items:center;justify-content:center}
+.steps li:before{content:counter(s);position:absolute;left:0;top:12px;width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center}
 .steps b{font-weight:600}
-.note{font-size:15px;background:color-mix(in srgb,var(--warn) 14%,transparent);border-radius:12px;padding:12px 14px;margin:12px 0;color:var(--text)}
+.note{font-size:14.5px;background:color-mix(in srgb,var(--warn) 14%,transparent);border:1px solid color-mix(in srgb,var(--warn) 28%,transparent);border-radius:12px;padding:12px 14px;margin:12px 0;color:var(--text)}
 .status{display:flex;align-items:center;gap:10px;font-weight:600;min-width:0}
 .status i{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
 .status.ok i{background:var(--ok);box-shadow:0 0 0 6px color-mix(in srgb,var(--ok) 25%,transparent)}
@@ -91,23 +109,28 @@ input[type=range]{width:100%;accent-color:var(--accent);margin-top:6px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .pulse circle.ring{transform-origin:60px 60px;animation:pulse 1.6s ease-out infinite}
 @keyframes pulse{from{transform:scale(.6);opacity:.9}to{transform:scale(1.25);opacity:0}}
-.screen{animation:in .35s ease}
-@keyframes in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-details{background:var(--card);border-radius:16px;padding:4px 18px;margin:12px 0;box-shadow:var(--shadow)}
-summary{padding:14px 0;font-weight:600;cursor:pointer;list-style:none}
+.screen{animation:in .28s ease}
+@keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.tab-panel{animation:panin .2s ease}
+@keyframes panin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:4px 16px;margin:12px 0;box-shadow:var(--shadow)}
+details.sub-det{background:transparent;border:0;border-top:1px solid var(--line);border-radius:0;box-shadow:none;padding:2px 0 0;margin:12px 0 0}
+summary{padding:13px 0;font-weight:600;cursor:pointer;list-style:none}
+details.sub-det summary{padding:10px 0 4px;font-size:14.5px;color:var(--muted)}
 summary::-webkit-details-marker{display:none}
 summary:after{content:"›";float:right;color:var(--muted);transition:transform .2s}
 details[open] summary:after{transform:rotate(90deg)}
 details .det-body{padding-bottom:14px}
+details.sub-det .det-body{padding-bottom:2px}
 .muted{color:var(--muted)}
 .center{text-align:center}
-.tag{display:inline-block;font-size:13px;color:var(--muted);background:var(--field);border-radius:8px;padding:2px 8px;margin:4px 4px 0 0}
+.tag{display:inline-block;font-size:12.5px;color:var(--muted);background:var(--field);border-radius:8px;padding:2px 8px;margin:4px 4px 0 0}
 .tag.ok{color:#fff;background:var(--ok)}
-.fb{font-size:14px;min-height:1.2em;margin-top:8px;color:var(--muted)}
+.fb{font-size:13.5px;min-height:1.2em;margin-top:8px;color:var(--muted)}
 .fb.ok{color:var(--ok)}
 .fb.err{color:var(--err)}
-.field-lbl{display:block;font-size:14px;color:var(--muted);margin-bottom:4px}
-.save-row{display:flex;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);align-items:center}
+.field-lbl{display:block;font-size:13.5px;color:var(--muted);margin-bottom:4px}
+.save-row{display:flex;gap:8px;margin-top:8px;align-items:center}
 .save-row input{flex:1;min-width:0}
 .time-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
 .time-pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -120,11 +143,11 @@ details .det-body{padding-bottom:14px}
 .diag-cell{background:var(--field);border-radius:12px;padding:9px 11px;min-width:0}
 .diag-cell small{display:block;font-size:12px;color:var(--muted)}
 .diag-cell b{display:block;font-size:15px;font-variant-numeric:tabular-nums;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.diag-errs{max-height:160px;overflow-y:auto;background:var(--field);border-radius:12px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;contain:layout style paint}
+.diag-errs{max-height:160px;overflow-y:auto;background:var(--field);border-radius:12px;padding:8px 10px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;contain:layout style paint}
 .diag-err-row{padding:3px 0;border-top:1px solid var(--line);word-break:break-word}
 .diag-err-row:first-child{border-top:0}
 .live-box{contain:layout style paint}
-.live-stage{border-radius:14px;background:#10121a;border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.live-stage{border-radius:14px;background:#0f121b;border:1px solid rgba(255,255,255,.09);overflow:hidden}
 .live-svg{width:100%;height:auto;display:block;touch-action:manipulation}
 .live-ch{cursor:pointer;outline:none}
 .live-ch .orb-core{transition:transform .16s ease;transform-box:fill-box;transform-origin:center}
@@ -139,24 +162,52 @@ details .det-body{padding-bottom:14px}
 .live-pill.off{opacity:.52}
 .live-pill.id{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}
 .auto-grid{display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:10px}
-.code-box{margin:10px 0 0;padding:11px 12px;border-radius:12px;background:var(--field);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre-wrap;word-break:break-word;user-select:all}
-@media (prefers-reduced-motion:reduce){.screen,.pulse circle.ring,.live-ch circle.ring{animation:none!important}.live-ch .orb-core{transition:none!important}.spinner{animation-duration:2.4s}}
-footer{margin-top:28px;text-align:center;font-size:13px;color:var(--muted)}
+.code-box{margin:10px 0 0;padding:11px 12px;border-radius:12px;background:var(--field);color:var(--text);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre-wrap;word-break:break-word;user-select:all}
+/* Fixed bottom navigation bar with subtle Ambilight spectrum hairline */
+.tabbar{
+  position:fixed;left:0;right:0;bottom:0;z-index:30;
+  background:var(--bar);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border-top:1px solid var(--line);
+  padding:4px 8px calc(env(safe-area-inset-bottom) + 6px);
+}
+.tabbar::before{
+  content:"";position:absolute;top:-1px;left:0;right:0;height:2px;
+  background:var(--ambi-grad);opacity:.65;pointer-events:none;
+}
+.tabbar[hidden]{display:none}
+.tabbar-in{max-width:520px;margin:0 auto;display:grid;grid-template-columns:repeat(4,1fr);gap:2px}
+.tabbar button{
+  position:relative;border:0;background:transparent;color:var(--muted);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  min-height:52px;padding:7px 2px 5px;border-radius:12px;
+  font-size:12px;font-weight:600;line-height:1.1;cursor:pointer;transition:color .15s;
+}
+.tabbar button[aria-selected="true"]{color:var(--accent)}
+.tabbar button[aria-selected="true"]::after{
+  content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);width:28px;
+  border-top:3px solid var(--accent);border-radius:3px;
+}
+@media (prefers-reduced-motion:reduce){.screen,.tab-panel,.pulse circle.ring,.live-ch circle.ring{animation:none!important}.live-ch .orb-core,.ambi-aura{transition:none!important}.spinner{animation-duration:2.4s}}
+footer{margin-top:22px;text-align:center;font-size:13px;color:var(--muted)}
 </style>
 </head>
 <body>
+<div class="ambi-aura" aria-hidden="true"></div>
 <main id="app"></main>
+<nav id="tabbar" class="tabbar" role="tablist" hidden></nav>
 <script>
 (() => {
 const fr = (navigator.language || "en").toLowerCase().startsWith("fr");
 document.documentElement.lang = fr ? "fr" : "en";
 const T = (f, e) => fr ? f : e;
 const $app = document.getElementById("app");
+const $tabbar = document.getElementById("tabbar");
 const q = new URLSearchParams(location.search);
 if (q.get("t")) { localStorage.setItem("ambihue-token", q.get("t")); history.replaceState(null, "", "/"); }
 let token = localStorage.getItem("ambihue-token");
 let S = {};               // state from the TV
 let step = null;          // current wizard step or "settings"
+let activeTab = "home";   // "home" | "colors" | "lights" | "system"
 let timers = [];
 let diagTimer = null;
 let liveTimer = null;
@@ -174,6 +225,14 @@ let activeSliderWrites = 0;
 let visHandler = null;
 
 const STEPS = ["welcome", "bridge", "area", "tv", "lights", "test"];
+const TABS = ["home", "colors", "lights", "system"];
+
+function setAmbiAura(leftCss, rightCss) {
+  const root = document.documentElement;
+  if (!root || !root.style) return;
+  root.style.setProperty("--ambi-l", leftCss || "#ff6e4a");
+  root.style.setProperty("--ambi-r", rightCss || "#29b6f6");
+}
 
 async function api(path, body, timeoutMs = 12000) {
   const signal = (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function")
@@ -215,7 +274,17 @@ function clearTimers() {
   liveBusy = false;
   activeSliderWrites = 0;
 }
-function render(html) { clearTimers(); $app.innerHTML = `<div class="screen">${html}</div>`; window.scrollTo(0, 0); }
+function render(html, showTabbar = false) {
+  clearTimers();
+  $app.classList.toggle("has-tabbar", showTabbar);
+  if ($tabbar) {
+    $tabbar.hidden = !showTabbar;
+    if (!showTabbar) $tabbar.innerHTML = "";
+  }
+  if (!showTabbar) setAmbiAura();
+  $app.innerHTML = `<div class="screen">${html}</div>`;
+  window.scrollTo(0, 0);
+}
 function on(id, ev, fn) { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); }
 function setFeedback(id, msg, kind = "") {
   const el = document.getElementById(id);
@@ -348,6 +417,7 @@ function updateCurve() {
     : "";
 
   svg.innerHTML = `
+    <defs><linearGradient id="curve-ambi" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#ff6e4a"/><stop offset="50%" stop-color="#ffb142"/><stop offset="100%" stop-color="#29c7ff"/></linearGradient></defs>
     <g stroke="currentColor" stroke-opacity="0.12" stroke-width="1">
       <line x1="${padL}" y1="${py(0)}" x2="${padL + w}" y2="${py(0)}"/>
       <line x1="${padL}" y1="${py(0.5)}" x2="${padL + w}" y2="${py(0.5)}"/>
@@ -359,7 +429,7 @@ function updateCurve() {
     <line x1="${px(0)}" y1="${py(0)}" x2="${px(1)}" y2="${py(1)}" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2" stroke-dasharray="3 3"/>
     ${floorLine}
     <path d="${sample(whiteBri)}" fill="none" stroke="#98989d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="${sample(bri)}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${sample(bri)}" fill="none" stroke="url(#curve-ambi)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
     ${nightNote}
     <text x="${padL - 4}" y="${py(1) * 1 + 4}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">100</text>
     <text x="${padL - 4}" y="${py(0.5) * 1 + 3}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">50</text>
@@ -505,6 +575,10 @@ function renderLiveVisualizer(resp) {
   const hasEdges = isActive && (top.length > 0 || bot.length > 0 || left.length > 0 || right.length > 0);
   const leftAvg = avgRgb(left.length ? left : top);
   const rightAvg = avgRgb(right.length ? right : bot);
+  if (typeof setAmbiAura === "function") {
+    if (hasEdges) setAmbiAura(rgbCss(leftAvg), rgbCss(rightAvg));
+    else setAmbiAura();
+  }
   const screenStart = hasEdges ? blendOver([13, 16, 24], leftAvg, 0.16) : "#0d1018";
   const screenEnd = hasEdges ? blendOver([10, 12, 18], rightAvg, 0.16) : "#0a0c12";
 
@@ -1079,108 +1153,22 @@ const screens = {
 
   settings() {
     rememberActiveMode(S.mode);
+    if (!TABS.includes(activeTab)) activeTab = "home";
     const modes = [["ambilight", T("Avec Ambilight", "With Ambilight")], ["always", T("Toujours", "Always")], ["off", T("Désactivé", "Off")]];
     render(`
-    <div class="eyebrow">AmbiHue Sync</div>
-    <h1>${T("Paramètres", "Settings")}</h1>
-    <div class="card">
-      <div class="status-head">
-        <div class="status" id="st"><i></i><span>…</span></div>
-        <button type="button" class="btn soft sm" id="btnPause">${S.mode === "off" ? T("Reprendre", "Resume") : T("Pause", "Pause")}</button>
-      </div>
-      <p id="sub" style="margin:8px 0 0;font-size:15px"></p>
-    </div>
-
-    <h2>Sync</h2>
-    <div class="card">
-      <div class="seg" id="mode">${modes.map(([v, l]) => `<button type="button" data-v="${v}" class="${S.mode === v ? "on" : ""}">${l}</button>`).join("")}</div>
-      <p style="margin:10px 0 0;font-size:14px">${T("« Avec Ambilight » : Hue suit la TV uniquement lorsque l'Ambilight est activé.",
-        "“With Ambilight”: Hue follows the TV only while Ambilight is on.")}</p>
-    </div>
-
-    ${S.hasGradient === false ? "" : `<h2>${T("Bandeau LED", "Light strip")}</h2>
-    <div class="card">
-      <div class="seg" id="smode">${[["fast", T("Rapide", "Fast")], ["precise", T("Précis", "Precise")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(S.stripMode || "fast") === v ? "on" : ""}">${l}</button>`).join("")}</div>
-      <p style="margin:10px 0 0;font-size:14px">${T("<b>Rapide</b> : temps de réponse court, moins de segments (3, flux Hue Entertainment). <b>Précis</b> : couleurs plus fines (5 points), plus lent ; peut aussi ralentir vos autres lampes.",
-        "<b>Fast</b>: quick response, fewer colour segments (3, Hue entertainment stream). <b>Precise</b>: more accurate colours (5 colour points), slower; may also delay your other lights.")}</p>
-    </div>`}
-
-    <h2>${T("Profils", "Presets")}</h2>
-    <div class="card">
-      <div class="chips" id="preset-chips">${presetChipsHtml()}</div>
-      <div class="save-row">
-        <label for="presetName" class="muted" style="position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden">${T("Nom du profil", "Preset name")}</label>
-        <input id="presetName" type="text" maxlength="32" placeholder="${T("Nouveau profil (ex. Film HDR)", "New preset (e.g. HDR Movie)")}">
-        <button type="button" class="btn soft sm" id="presetSave">${T("Enregistrer", "Save")}</button>
-      </div>
-      <div id="preset-fb" class="fb" role="status"></div>
-    </div>
-
-    <h2>${T("Luminosité & couleurs", "Brightness & colour")}</h2>
-    <div class="card">
-      ${slider("brightness", S.brightness)}
-      ${slider("whiteBrightness", S.whiteBrightness ?? S.brightness)}
-      ${slider("saturation", S.saturation)}
-      ${slider("gamma", S.gamma ?? 1)}
-      ${slider("minBrightness", S.minBrightness ?? 0)}
-      <div class="row">
-        <div class="grow"><label for="minBrightnessWarm">${T("Teinte chaude (2700K)", "Warm tint (2700K)")}</label>
-          <small>${T("Appliquée au plancher anti-noir OLED pour un rendu doux", "Applied to the OLED black floor for a warm glow")}</small></div>
-        <label class="switch"><input id="minBrightnessWarm" type="checkbox" ${S.minBrightnessWarm !== false ? "checked" : ""}><span></span></label>
-      </div>
-      <div class="curve-box">
-        <svg id="curve-svg" class="curve-svg" width="320" height="132" viewBox="0 0 320 132" role="img" aria-label="${T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor")}"></svg>
-        <div class="curve-legend">
-          <span><i style="background:var(--accent)"></i>${T("Couleurs saturées", "Saturated colours")}</span>
-          <span><i style="background:#98989d"></i>${T("Blancs / gris", "Whites / greys")}</span>
-          <span id="curve-floor-leg" style="display:none"><i style="background:#ff9f0a"></i>${T("Plancher OLED", "OLED floor")}</span>
+    <section id="panel-home" class="tab-panel" role="tabpanel" aria-labelledby="tab-home" data-panel="home"${activeTab === "home" ? "" : " hidden"}>
+      <div class="eyebrow">AmbiHue Sync</div>
+      <h1>${T("Accueil", "Home")}</h1>
+      <div class="card">
+        <div class="status-head">
+          <div class="status" id="st"><i></i><span>…</span></div>
+          <button type="button" class="${S.mode === "off" ? "btn sm" : "btn soft sm"}" id="btnPause">${S.mode === "off" ? T("Reprendre", "Resume") : T("Pause", "Pause")}</button>
         </div>
+        <p id="sub" style="margin:8px 0 0;font-size:14.5px"></p>
       </div>
-    </div>
-    <details><summary>${T("Réglages fins", "Fine-tuning")}</summary>
-      <div class="det-body">
-        ${slider("smoothingMs", S.smoothingMs)}
-        ${slider("sceneCut", S.sceneCut ?? 0.35)}
-        ${slider("spread", S.spread ?? 0.45)}
-        ${slider("targetFps", S.targetFps ?? 25)}
-        <div class="row">
-          <div class="grow"><label for="preserveHue">${T("Préserver les teintes (> 100 %)", "Preserve hue above 100%")}</label>
-            <small>${T("Évite la dérive des couleurs vives vers le jaune quand la luminosité dépasse 100 %", "Prevents bright colours shifting toward yellow above 100% brightness")}</small></div>
-          <label class="switch"><input id="preserveHue" type="checkbox" ${S.preserveHue ? "checked" : ""}><span></span></label>
-        </div>
-      </div>
-    </details>
-    <details><summary>${T("Mode nuit automatique", "Automatic night mode")} <span id="night-badge" class="tag" style="margin-left:6px"></span></summary>
-      <div class="det-body">
-        <div class="row">
-          <div class="grow"><label for="nightEnabled">${T("Activer le mode nuit", "Enable night mode")}</label>
-            <small>${T("Atténue automatiquement les lumières sur la plage horaire choisie", "Automatically dims the lights during the chosen window")}</small></div>
-          <label class="switch"><input id="nightEnabled" type="checkbox" ${S.nightEnabled ? "checked" : ""}><span></span></label>
-        </div>
-        <div class="time-row">
-          <span class="grow">${T("Plage horaire", "Time window")}</span>
-          <div class="time-pair">
-            <label for="nightStart" class="muted" style="font-size:14px">${T("Début", "Start")}</label>
-            <input id="nightStart" type="time" value="${esc(S.nightStart || "22:30")}">
-            <label for="nightEnd" class="muted" style="font-size:14px">${T("Fin", "End")}</label>
-            <input id="nightEnd" type="time" value="${esc(S.nightEnd || "07:00")}">
-          </div>
-        </div>
-        ${slider("nightBrightnessScale", S.nightBrightnessScale ?? 0.6)}
-        ${slider("nightWhiteScale", S.nightWhiteScale ?? 0.5)}
-      </div>
-    </details>
 
-    <h2>${T("Espace & lumières", "Area & lights")}</h2>
-    <div class="card">
-      <div class="row"><div class="grow">${T("Espace de divertissement", "Entertainment area")}<small>${esc(S.areaName || "–")}</small></div><button type="button" class="btn soft sm" id="area">${T("Modifier", "Change")}</button></div>
-      <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${Math.round(S.tvWidthCm / 2.214)}″</small></div><button type="button" class="btn soft sm" id="lights">${T("Ajuster", "Adjust")}</button></div>
-    </div>
-    <details id="lights-det"><summary>${T("Lampes (gain & activation)", "Lights (gain & toggle)")}</summary>
-      <div class="det-body" id="lights-list"><p style="font-size:14px;margin:4px 0 0">${T("Chargement des lampes …", "Loading lights …")}</p></div>
-    </details>
-    <details id="live-det"><summary>${T("Aperçu en direct (TV & Hue)", "Live preview (TV & Hue)")}</summary>
-      <div class="det-body live-box">
+      <h2>${T("Salon 2.5D en direct", "Live 2.5D room")}</h2>
+      <div class="card live-box">
         <div class="seg" id="liveView" style="margin-bottom:10px">
           <button type="button" data-v="iso" class="${liveView === "iso" ? "on" : ""}">${T("Pièce 2.5D", "Room 2.5D")}</button>
           <button type="button" data-v="front" class="${liveView === "front" ? "on" : ""}">${T("Face", "Front")}</button>
@@ -1190,87 +1178,214 @@ const screens = {
           <svg id="live-svg" class="live-svg" width="360" height="220" viewBox="0 0 360 220" role="img" aria-label="${T("Schéma en direct des bords Ambilight et des lampes Hue en perspective 2.5D", "Live 2.5D room diagram of Ambilight edges and Hue lights")}"></svg>
         </div>
         <div id="live-pills" class="live-pills"></div>
-        <p id="live-meta" class="muted" style="font-size:13px;margin:8px 0 2px">${T("Ouvrez pour afficher les couleurs en direct…", "Open to display live colours…")}</p>
-        <p class="muted" style="font-size:12px;margin:0">${T("Positions lues directement depuis votre espace Philips Hue (ajustables dans l'app Hue). Touchez une lampe ou une pastille pour la faire clignoter.", "Positions read directly from your Philips Hue area (adjustable in the Hue app). Tap a light or pill to flash it.")}</p>
+        <p id="live-meta" class="muted" style="font-size:13px;margin:8px 0 2px">${T("Chargement des couleurs en direct…", "Loading live colours…")}</p>
+        <p class="muted" style="font-size:12px;margin:0">${T("Positions lues depuis votre espace Philips Hue. Touchez une lampe ou une pastille pour la faire clignoter.", "Positions read from your Philips Hue area. Tap a light or pill to flash it.")}</p>
         <div id="live-fb" class="fb" role="status"></div>
       </div>
-    </details>
 
-    <h2>${T("Diagnostic", "Diagnostics")}</h2>
-    <details id="diag-det"><summary>${T("Console de diagnostic", "Diagnostics console")}</summary>
-      <div class="det-body">
-        <div id="diag-content"><p style="font-size:14px;margin:4px 0 0">${T("Ouvrez pour charger les mesures en direct …", "Open to load live measurements …")}</p></div>
-        <div class="btn-row">
-          <button type="button" class="btn soft" id="btnDiagRefresh">${T("Actualiser", "Refresh")}</button>
-          <button type="button" class="btn soft" id="btnDiagCopy">${T("Copier le rapport", "Copy report")}</button>
-          <button type="button" class="btn soft" id="btnDiagReset">${T("Réinitialiser", "Reset")}</button>
-        </div>
-        <div id="diag-fb" class="fb" role="status"></div>
-      </div>
-    </details>
-
-    <h2>${T("Automatisation & raccourcis", "Automation & shortcuts")}</h2>
-    <details id="auto-det"><summary>${T("Générateur de raccourcis (POST /api/toggle)", "Shortcut generator (POST /api/toggle)")}</summary>
-      <div class="det-body">
-        <div class="auto-grid">
-          <div>
-            <label for="autoAction" class="field-lbl">${T("Action", "Action")}</label>
-            <select id="autoAction">
-              <option value="toggle">${T("Basculer Pause / Actif", "Toggle Pause / Active")}</option>
-              <option value="on">${T("Activer (reprendre)", "Turn on (resume)")}</option>
-              <option value="off">${T("Mettre en pause", "Pause")}</option>
-              <option value="ambilight">${T("Mode Avec Ambilight", "Mode With Ambilight")}</option>
-              <option value="always">${T("Mode Toujours", "Mode Always")}</option>
-              <option value="keep">${T("Appliquer seulement le profil", "Preset only (keep mode)")}</option>
-            </select>
+      <h2>${T("Profils", "Presets")}</h2>
+      <div class="card">
+        <div class="chips" id="preset-chips">${presetChipsHtml()}</div>
+        <details class="sub-det"><summary>${T("Enregistrer comme nouveau profil", "Save as new preset")}</summary>
+          <div class="det-body">
+            <div class="save-row">
+              <label for="presetName" class="muted" style="position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden">${T("Nom du profil", "Preset name")}</label>
+              <input id="presetName" type="text" maxlength="32" placeholder="${T("Nouveau profil (ex. Film HDR)", "New preset (e.g. HDR Movie)")}">
+              <button type="button" class="btn soft sm" id="presetSave">${T("Enregistrer", "Save")}</button>
+            </div>
           </div>
-          <div>
-            <label for="autoPreset" class="field-lbl">${T("Profil optionnel", "Optional preset")}</label>
-            <select id="autoPreset">${autoPresetOptionsHtml("")}</select>
+        </details>
+        <div id="preset-fb" class="fb" role="status"></div>
+      </div>
+
+      <h2>${T("Déclenchement", "Sync mode")}</h2>
+      <div class="card">
+        <div class="seg" id="mode">${modes.map(([v, l]) => `<button type="button" data-v="${v}" class="${S.mode === v ? "on" : ""}">${l}</button>`).join("")}</div>
+        <p style="margin:10px 0 0;font-size:13.5px">${T("« Avec Ambilight » : Hue suit la TV uniquement lorsque l'Ambilight est activé.",
+          "“With Ambilight”: Hue follows the TV only while Ambilight is on.")}</p>
+      </div>
+    </section>
+
+    <section id="panel-colors" class="tab-panel" role="tabpanel" aria-labelledby="tab-colors" data-panel="colors"${activeTab === "colors" ? "" : " hidden"}>
+      <div class="eyebrow">AmbiHue Sync</div>
+      <h1>${T("Couleurs", "Colours")}</h1>
+      <h2>${T("Luminosité & couleurs", "Brightness & colour")}</h2>
+      <div class="card">
+        ${slider("brightness", S.brightness)}
+        ${slider("whiteBrightness", S.whiteBrightness ?? S.brightness)}
+        ${slider("saturation", S.saturation)}
+        ${slider("gamma", S.gamma ?? 1)}
+        ${slider("minBrightness", S.minBrightness ?? 0)}
+        <div class="row">
+          <div class="grow"><label for="minBrightnessWarm">${T("Teinte chaude (2700K)", "Warm tint (2700K)")}</label>
+            <small>${T("Appliquée au plancher anti-noir OLED pour un rendu doux", "Applied to the OLED black floor for a warm glow")}</small></div>
+          <label class="switch"><input id="minBrightnessWarm" type="checkbox" ${S.minBrightnessWarm !== false ? "checked" : ""}><span></span></label>
+        </div>
+        <div class="curve-box">
+          <svg id="curve-svg" class="curve-svg" width="320" height="132" viewBox="0 0 320 132" role="img" aria-label="${T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor")}"></svg>
+          <div class="curve-legend">
+            <span><i style="background:var(--ambi-grad)"></i>${T("Couleurs saturées", "Saturated colours")}</span>
+            <span><i style="background:#98989d"></i>${T("Blancs / gris", "Whites / greys")}</span>
+            <span id="curve-floor-leg" style="display:none"><i style="background:#ff9f0a"></i>${T("Plancher OLED", "OLED floor")}</span>
           </div>
         </div>
-        <div class="seg" id="autoFmt">
-          <button type="button" data-v="android" class="${autoFmt === "android" ? "on" : ""}">Android</button>
-          <button type="button" data-v="curl" class="${autoFmt === "curl" ? "on" : ""}">curl</button>
-          <button type="button" data-v="ha" class="${autoFmt === "ha" ? "on" : ""}">Home Assistant</button>
-        </div>
-        <pre class="code-box" id="autoCode"></pre>
-        <div class="btn-row">
-          <button type="button" class="btn soft" id="btnAutoCopy">${T("Copier", "Copy")}</button>
-          <button type="button" class="btn" id="btnAutoTest">${T("Tester maintenant", "Test now")}</button>
-        </div>
-        <div id="auto-fb" class="fb" role="status"></div>
-        <p style="font-size:13px;margin:8px 0 0">${T("Le jeton est transmis via l'en-tête <code>X-Token</code> (jamais dans l'URL). Pensez à mettre à jour vos raccourcis si vous régénérez le QR code.", "The token is sent via the <code>X-Token</code> header (never in the URL). Update your shortcuts if you regenerate the QR code.")}</p>
       </div>
-    </details>
 
-    <h2>${T("Sauvegarde & import JSON", "JSON backup & import")}</h2>
-    <details><summary>${T("Exporter ou importer les réglages", "Export or import settings")}</summary>
-      <div class="det-body">
-        <label for="jsonBox" class="field-lbl">${T("Configuration JSON (sans identifiants TV ni clés Hue)", "JSON configuration (excludes TV credentials and Hue keys)")}</label>
-        <textarea id="jsonBox" class="json-box" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder='{ "brightness": 1.35, "white_brightness": 0.30, ... }'></textarea>
-        <div class="btn-row">
-          <button type="button" class="btn soft" id="btnExport">${T("Exporter", "Export")}</button>
-          <button type="button" class="btn soft" id="btnCopy">${T("Copier", "Copy")}</button>
-          <button type="button" class="btn" id="btnImport">${T("Importer", "Import")}</button>
+      ${S.hasGradient === false ? "" : `<h2>${T("Bandeau LED", "Light strip")}</h2>
+      <div class="card">
+        <div class="seg" id="smode">${[["fast", T("Rapide", "Fast")], ["precise", T("Précis", "Precise")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(S.stripMode || "fast") === v ? "on" : ""}">${l}</button>`).join("")}</div>
+        <p style="margin:10px 0 0;font-size:13.5px">${T("<b>Rapide</b> : temps de réponse court, 3 segments via le flux Entertainment. <b>Précis</b> : couleurs plus fines (5 points), plus lent.",
+          "<b>Fast</b>: quick response, 3 segments via the Hue entertainment stream. <b>Precise</b>: finer colours (5 points), slower.")}</p>
+      </div>`}
+
+      <details><summary>${T("Mode nuit automatique", "Automatic night mode")} <span id="night-badge" class="tag" style="margin-left:6px"></span></summary>
+        <div class="det-body">
+          <div class="row">
+            <div class="grow"><label for="nightEnabled">${T("Activer le mode nuit", "Enable night mode")}</label>
+              <small>${T("Atténue automatiquement les lumières sur la plage horaire choisie", "Automatically dims the lights during the chosen window")}</small></div>
+            <label class="switch"><input id="nightEnabled" type="checkbox" ${S.nightEnabled ? "checked" : ""}><span></span></label>
+          </div>
+          <div class="time-row">
+            <span class="grow">${T("Plage horaire", "Time window")}</span>
+            <div class="time-pair">
+              <label for="nightStart" class="muted" style="font-size:14px">${T("Début", "Start")}</label>
+              <input id="nightStart" type="time" value="${esc(S.nightStart || "22:30")}">
+              <label for="nightEnd" class="muted" style="font-size:14px">${T("Fin", "End")}</label>
+              <input id="nightEnd" type="time" value="${esc(S.nightEnd || "07:00")}">
+            </div>
+          </div>
+          ${slider("nightBrightnessScale", S.nightBrightnessScale ?? 0.6)}
+          ${slider("nightWhiteScale", S.nightWhiteScale ?? 0.5)}
         </div>
-        <div id="json-fb" class="fb" role="status"></div>
-        <p style="font-size:13px;margin:8px 0 0">${T("Compatible avec le format <code>prototype/config.json</code> (snake_case) et l'export Android (camelCase).", "Compatible with <code>prototype/config.json</code> (snake_case) and Android export (camelCase).")}</p>
+      </details>
+
+      <details><summary>${T("Réglages fins", "Fine-tuning")}</summary>
+        <div class="det-body">
+          ${slider("smoothingMs", S.smoothingMs)}
+          ${slider("sceneCut", S.sceneCut ?? 0.35)}
+          ${slider("spread", S.spread ?? 0.45)}
+          ${slider("targetFps", S.targetFps ?? 25)}
+          <div class="row">
+            <div class="grow"><label for="preserveHue">${T("Préserver les teintes (> 100 %)", "Preserve hue above 100%")}</label>
+              <small>${T("Évite la dérive des couleurs vives vers le jaune quand la luminosité dépasse 100 %", "Prevents bright colours shifting toward yellow above 100% brightness")}</small></div>
+            <label class="switch"><input id="preserveHue" type="checkbox" ${S.preserveHue ? "checked" : ""}><span></span></label>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section id="panel-lights" class="tab-panel" role="tabpanel" aria-labelledby="tab-lights" data-panel="lights"${activeTab === "lights" ? "" : " hidden"}>
+      <div class="eyebrow">AmbiHue Sync</div>
+      <h1>${T("Lampes", "Lights")}</h1>
+      <h2>${T("Espace & téléviseur", "Area & TV")}</h2>
+      <div class="card">
+        <div class="row"><div class="grow">${T("Espace de divertissement", "Entertainment area")}<small>${esc(S.areaName || "–")}</small></div><button type="button" class="btn soft sm" id="area">${T("Modifier", "Change")}</button></div>
+        <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${Math.round(S.tvWidthCm / 2.214)}″</small></div><button type="button" class="btn soft sm" id="lights">${T("Ajuster", "Adjust")}</button></div>
       </div>
-    </details>
 
-    <h2>${T("Aide", "Help")}</h2>
-    ${faq()}
+      <h2>${T("Lampes individuelles", "Individual lights")}</h2>
+      <div class="card" id="lights-list"><p style="font-size:14px;margin:4px 0 0">${T("Chargement des lampes …", "Loading lights …")}</p></div>
+    </section>
 
-    <h2>${T("Connexions", "Connections")}</h2>
-    <div class="card">
-      <div class="row"><div class="grow">Hue Bridge<small>${esc(S.bridgeIp || "–")}</small></div><button type="button" class="btn ghost sm" id="rehue">${T("Réappairer", "Re-pair")}</button></div>
-      <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${S.tvPaired ? T("appairé", "paired") : "–"}</small></div><button type="button" class="btn ghost sm" id="retv">${T("Réappairer", "Re-pair")}</button></div>
-      <div class="row"><div class="grow">${T("Accès téléphone (QR code)", "Phone access (QR code)")}<small>${T("Révoquer les autres appareils connectés", "Revoke all other connected devices")}</small></div><button type="button" class="btn ghost sm" id="btnRotateToken">${T("Régénérer", "Regenerate")}</button></div>
-    </div>
-    <div id="conn-fb" class="fb" role="status"></div>
-    <button type="button" class="btn danger" id="reset">${T("Tout réinitialiser", "Reset everything")}</button>
-    <footer>AmbiHue Sync ${esc(S.version)}<br>${T("Projet non officiel – non affilié à Philips, TP Vision ou Signify.", "Unofficial project – not affiliated with Philips, TP Vision or Signify.")}</footer>`);
+    <section id="panel-system" class="tab-panel" role="tabpanel" aria-labelledby="tab-system" data-panel="system"${activeTab === "system" ? "" : " hidden"}>
+      <div class="eyebrow">AmbiHue Sync</div>
+      <h1>${T("Système", "System")}</h1>
+      <h2>${T("Outils & automatisation", "Tools & automation")}</h2>
+      <details id="diag-det"><summary>${T("Console de diagnostic", "Diagnostics console")}</summary>
+        <div class="det-body">
+          <div id="diag-content"><p style="font-size:14px;margin:4px 0 0">${T("Ouvrez pour charger les mesures en direct …", "Open to load live measurements …")}</p></div>
+          <div class="btn-row">
+            <button type="button" class="btn soft" id="btnDiagRefresh">${T("Actualiser", "Refresh")}</button>
+            <button type="button" class="btn soft" id="btnDiagCopy">${T("Copier le rapport", "Copy report")}</button>
+            <button type="button" class="btn soft" id="btnDiagReset">${T("Réinitialiser", "Reset")}</button>
+          </div>
+          <div id="diag-fb" class="fb" role="status"></div>
+        </div>
+      </details>
+
+      <details id="auto-det"><summary>${T("Générateur de raccourcis (POST /api/toggle)", "Shortcut generator (POST /api/toggle)")}</summary>
+        <div class="det-body">
+          <div class="auto-grid">
+            <div>
+              <label for="autoAction" class="field-lbl">${T("Action", "Action")}</label>
+              <select id="autoAction">
+                <option value="toggle">${T("Basculer Pause / Actif", "Toggle Pause / Active")}</option>
+                <option value="on">${T("Activer (reprendre)", "Turn on (resume)")}</option>
+                <option value="off">${T("Mettre en pause", "Pause")}</option>
+                <option value="ambilight">${T("Mode Avec Ambilight", "Mode With Ambilight")}</option>
+                <option value="always">${T("Mode Toujours", "Mode Always")}</option>
+                <option value="keep">${T("Appliquer seulement le profil", "Preset only (keep mode)")}</option>
+              </select>
+            </div>
+            <div>
+              <label for="autoPreset" class="field-lbl">${T("Profil optionnel", "Optional preset")}</label>
+              <select id="autoPreset">${autoPresetOptionsHtml("")}</select>
+            </div>
+          </div>
+          <div class="seg" id="autoFmt">
+            <button type="button" data-v="android" class="${autoFmt === "android" ? "on" : ""}">Android</button>
+            <button type="button" data-v="curl" class="${autoFmt === "curl" ? "on" : ""}">curl</button>
+            <button type="button" data-v="ha" class="${autoFmt === "ha" ? "on" : ""}">Home Assistant</button>
+          </div>
+          <pre class="code-box" id="autoCode"></pre>
+          <div class="btn-row">
+            <button type="button" class="btn soft" id="btnAutoCopy">${T("Copier", "Copy")}</button>
+            <button type="button" class="btn" id="btnAutoTest">${T("Tester maintenant", "Test now")}</button>
+          </div>
+          <div id="auto-fb" class="fb" role="status"></div>
+          <p style="font-size:13px;margin:8px 0 0">${T("Le jeton est transmis via l'en-tête <code>X-Token</code> (jamais dans l'URL). Pensez à mettre à jour vos raccourcis si vous régénérez le QR code.", "The token is sent via the <code>X-Token</code> header (never in the URL). Update your shortcuts if you regenerate the QR code.")}</p>
+        </div>
+      </details>
+
+      <details><summary>${T("Sauvegarde & import JSON", "JSON backup & import")}</summary>
+        <div class="det-body">
+          <label for="jsonBox" class="field-lbl">${T("Configuration JSON (sans identifiants TV ni clés Hue)", "JSON configuration (excludes TV credentials and Hue keys)")}</label>
+          <textarea id="jsonBox" class="json-box" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder='{ "brightness": 1.35, "white_brightness": 0.30, ... }'></textarea>
+          <div class="btn-row">
+            <button type="button" class="btn soft" id="btnExport">${T("Exporter", "Export")}</button>
+            <button type="button" class="btn soft" id="btnCopy">${T("Copier", "Copy")}</button>
+            <button type="button" class="btn" id="btnImport">${T("Importer", "Import")}</button>
+          </div>
+          <div id="json-fb" class="fb" role="status"></div>
+          <p style="font-size:13px;margin:8px 0 0">${T("Compatible avec le format <code>prototype/config.json</code> (snake_case) et l'export Android (camelCase).", "Compatible with <code>prototype/config.json</code> (snake_case) and Android export (camelCase).")}</p>
+        </div>
+      </details>
+
+      <h2>${T("Connexions & accès", "Connections & access")}</h2>
+      <div class="card">
+        <div class="row"><div class="grow">Hue Bridge<small>${esc(S.bridgeIp || "–")}</small></div><button type="button" class="btn ghost sm" id="rehue">${T("Réappairer", "Re-pair")}</button></div>
+        <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${S.tvPaired ? T("appairé", "paired") : "–"}</small></div><button type="button" class="btn ghost sm" id="retv">${T("Réappairer", "Re-pair")}</button></div>
+        <div class="row"><div class="grow">${T("Accès téléphone (QR code)", "Phone access (QR code)")}<small>${T("Révoquer les autres appareils connectés", "Revoke all other connected devices")}</small></div><button type="button" class="btn ghost sm" id="btnRotateToken">${T("Régénérer", "Regenerate")}</button></div>
+      </div>
+      <div id="conn-fb" class="fb" role="status"></div>
+
+      <h2>${T("Aide", "Help")}</h2>
+      ${faq()}
+
+      <button type="button" class="btn danger" id="reset">${T("Tout réinitialiser", "Reset everything")}</button>
+      <footer>AmbiHue Sync ${esc(S.version)}<br>${T("Projet non officiel – non affilié à Philips, TP Vision ou Signify.", "Unofficial project – not affiliated with Philips, TP Vision or Signify.")}</footer>
+    </section>`, true);
+
+    const tabIcons = {
+      home: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/>',
+      colors: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2"/>',
+      lights: '<path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>',
+      system: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+    };
+    const tabLabels = {
+      home: T("Accueil", "Home"),
+      colors: T("Couleurs", "Colours"),
+      lights: T("Lampes", "Lights"),
+      system: T("Système", "System"),
+    };
+    if ($tabbar) {
+      $tabbar.setAttribute("aria-label", T("Navigation principale", "Main navigation"));
+      $tabbar.innerHTML = `<div class="tabbar-in">${TABS.map(id =>
+        `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-selected="${activeTab === id ? "true" : "false"}" tabindex="${activeTab === id ? "0" : "-1"}">` +
+        `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${tabIcons[id]}</svg>` +
+        `<span>${tabLabels[id]}</span></button>`
+      ).join("")}</div>`;
+    }
 
     document.querySelectorAll("#mode button").forEach(b => b.onclick = async () => {
       document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x === b));
@@ -1349,7 +1464,6 @@ const screens = {
     updateNightBadge();
     updateCurve();
 
-    const lightsDet = document.getElementById("lights-det");
     let lightsLoaded = false;
     const ensureLightsLoaded = async () => {
       if (lightsLoaded) return;
@@ -1361,29 +1475,32 @@ const screens = {
         renderLightsPanel(r.lights || []);
       }
     };
-    if (lightsDet) lightsDet.addEventListener("toggle", () => { if (lightsDet.open) ensureLightsLoaded(); });
 
     const diagDet = document.getElementById("diag-det");
     const fetchDiagnostics = async (force = false) => {
-      if ((!force && document.hidden) || diagBusy) return;
+      if ((!force && document.hidden) || diagBusy || step !== "settings" || activeTab !== "system") return;
       diagBusy = true;
       try {
         const r = await api("diagnostics").catch(e => ({ ok: false, error: e.message }));
+        if (step !== "settings" || activeTab !== "system") return;
         if (!r.ok) return setFeedback("diag-fb", T("Impossible de charger le diagnostic.", "Could not load diagnostics."), "err");
         renderDiagnosticsPanel(r);
       } finally {
         diagBusy = false;
       }
     };
-    if (diagDet) diagDet.addEventListener("toggle", () => {
-      if (diagDet.open) {
+    const syncDiagPolling = () => {
+      const shouldPoll = step === "settings" && activeTab === "system" && !!(diagDet && diagDet.open) && !document.hidden;
+      if (shouldPoll) {
         fetchDiagnostics(true);
         if (!diagTimer) diagTimer = setInterval(() => fetchDiagnostics(false), 2000);
       } else if (diagTimer) {
         clearInterval(diagTimer);
         diagTimer = null;
       }
-    });
+    };
+    if (diagDet) diagDet.addEventListener("toggle", syncDiagPolling);
+
     on("btnDiagRefresh", "click", async () => {
       await fetchDiagnostics(true);
       setFeedback("diag-fb", T("Mesures actualisées.", "Diagnostics refreshed."), "ok");
@@ -1437,32 +1554,70 @@ const screens = {
       setFeedback("conn-fb", T("Nouveau QR code généré. Ce téléphone reste connecté.", "New QR code generated. This phone stays connected."), "ok");
     });
 
-    const liveDet = document.getElementById("live-det");
     const fetchLive = async (force = false) => {
-      if ((!force && document.hidden) || liveBusy) return;
+      if ((!force && document.hidden) || liveBusy || step !== "settings" || activeTab !== "home") return;
       liveBusy = true;
       try {
         const r = await api("live").catch(e => ({ ok: false, error: e.message }));
+        if (step !== "settings" || activeTab !== "home") return;
         if (!r.ok) return setFeedback("live-fb", T("Aperçu indisponible.", "Live preview unavailable."), "err");
         renderLiveVisualizer(r);
       } finally {
         liveBusy = false;
       }
     };
-    if (liveDet) liveDet.addEventListener("toggle", () => {
-      if (liveDet.open) {
+    const syncLivePolling = () => {
+      const shouldPoll = step === "settings" && activeTab === "home" && !document.hidden;
+      if (shouldPoll) {
         fetchLive(true);
         if (!liveTimer) liveTimer = setInterval(() => fetchLive(false), 450);
-      } else if (liveTimer) {
-        clearInterval(liveTimer);
-        liveTimer = null;
+      } else {
+        if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+        setAmbiAura();
       }
-    });
+    };
+
     document.querySelectorAll("#liveView button").forEach(b => b.onclick = () => {
       liveView = (b.dataset.v === "front" || b.dataset.v === "room") ? b.dataset.v : "iso";
       document.querySelectorAll("#liveView button").forEach(x => x.classList.toggle("on", x === b));
       if (lastLive) renderLiveVisualizer(lastLive);
     });
+
+    const switchTab = (nextTab, focusTab = false) => {
+      if (!TABS.includes(nextTab)) nextTab = "home";
+      activeTab = nextTab;
+      document.querySelectorAll("[data-panel]").forEach(sec => {
+        sec.hidden = sec.dataset.panel !== activeTab;
+      });
+      if ($tabbar) {
+        $tabbar.querySelectorAll("button[data-tab]").forEach(btn => {
+          const on = btn.dataset.tab === activeTab;
+          btn.setAttribute("aria-selected", on ? "true" : "false");
+          btn.setAttribute("tabindex", on ? "0" : "-1");
+          if (on && focusTab) btn.focus();
+        });
+      }
+      if (activeTab === "colors") scheduleCurveUpdate();
+      if (activeTab === "lights") ensureLightsLoaded();
+      syncLivePolling();
+      syncDiagPolling();
+      window.scrollTo(0, 0);
+    };
+
+    if ($tabbar) {
+      const tabBtns = Array.from($tabbar.querySelectorAll("button[data-tab]"));
+      tabBtns.forEach((btn, idx) => {
+        btn.addEventListener("click", () => switchTab(btn.dataset.tab, false));
+        btn.addEventListener("keydown", e => {
+          let next = null;
+          if (e.key === "ArrowRight") next = TABS[(idx + 1) % TABS.length];
+          else if (e.key === "ArrowLeft") next = TABS[(idx - 1 + TABS.length) % TABS.length];
+          else if (e.key === "Home") next = TABS[0];
+          else if (e.key === "End") next = TABS[TABS.length - 1];
+          if (next) { e.preventDefault(); switchTab(next, true); }
+        });
+      });
+    }
 
     on("autoAction", "change", updateAutomationSnippet);
     on("autoPreset", "change", updateAutomationSnippet);
@@ -1525,13 +1680,14 @@ const screens = {
       }
     };
     visHandler = () => {
-      if (!document.hidden) {
-        upd(true);
-        if (diagDet && diagDet.open) fetchDiagnostics(true);
-        if (liveDet && liveDet.open) fetchLive(true);
-      }
+      if (!document.hidden) upd(true);
+      syncLivePolling();
+      syncDiagPolling();
     };
     document.addEventListener("visibilitychange", visHandler);
+    if (activeTab === "lights") ensureLightsLoaded();
+    syncLivePolling();
+    syncDiagPolling();
     upd(true); timers.push(setInterval(() => upd(false), 2000));
   }
 };
