@@ -198,6 +198,7 @@ footer{margin-top:22px;text-align:center;font-size:13px;color:var(--muted)}
 <nav id="tabbar" class="tabbar" role="tablist" hidden></nav>
 <script>
 (() => {
+const SVG_NS = "http://www.w3.org/2000/svg";
 const fr = (navigator.language || "en").toLowerCase().startsWith("fr");
 document.documentElement.lang = fr ? "fr" : "en";
 const T = (f, e) => fr ? f : e;
@@ -229,6 +230,68 @@ let visHandler = null;
 const STEPS = ["welcome", "bridge", "area", "tv", "lights", "test"];
 const TABS = ["home", "colors", "lights", "system"];
 
+/* ---------- Safe DOM & SVG builders (zero HTML-string parsing / Trusted Types safe) ---------- */
+function appendChildren(parent, items) {
+  for (let i = 0; i < items.length; i++) {
+    const ch = items[i];
+    if (ch === undefined || ch === null || ch === false || ch === "") continue;
+    if (Array.isArray(ch)) appendChildren(parent, ch);
+    else if (ch instanceof Node) parent.appendChild(ch);
+    else parent.appendChild(document.createTextNode(String(ch)));
+  }
+}
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  let deferredValue;
+  let hasDeferredValue = false;
+  let deferredSelected;
+  let hasDeferredSelected = false;
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "class") {
+        if (v !== "") node.className = String(v);
+      } else if (k === "style") {
+        if (typeof v === "object") Object.assign(node.style, v);
+        else node.setAttribute("style", String(v));
+      } else if (k === "value") {
+        deferredValue = String(v);
+        hasDeferredValue = true;
+      } else if (k === "selected") {
+        deferredSelected = Boolean(v);
+        hasDeferredSelected = true;
+      } else if (k === "checked" || k === "disabled" || k === "hidden" || k === "open" || k === "readOnly") {
+        node[k] = Boolean(v);
+      } else if (v === true) {
+        node.setAttribute(k, "");
+      } else {
+        node.setAttribute(k, String(v));
+      }
+    }
+  }
+  appendChildren(node, children);
+  if (hasDeferredValue) {
+    node.setAttribute("value", deferredValue);
+    node.value = deferredValue;
+  }
+  if (hasDeferredSelected) node.selected = deferredSelected;
+  return node;
+}
+
+function svgEl(tag, attrs, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+      else node.setAttribute(k, String(v));
+    }
+  }
+  appendChildren(node, children);
+  return node;
+}
+
 function setAmbiAura(leftCss, rightCss) {
   const root = document.documentElement;
   if (!root || !root.style) return;
@@ -251,7 +314,7 @@ async function api(path, body, timeoutMs = 12000) {
   return r.json();
 }
 const refresh = async () => (S = await api("state"));
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
 function scheduleCurveUpdate() {
   if (curveRaf !== null) return;
   const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn => setTimeout(fn, 16));
@@ -276,23 +339,23 @@ function clearTimers() {
   liveBusy = false;
   activeSliderWrites = 0;
 }
-function render(html, showTabbar = false) {
+function render(nodes, showTabbar = false) {
   clearTimers();
   $app.classList.toggle("has-tabbar", showTabbar);
   if ($tabbar) {
     $tabbar.hidden = !showTabbar;
-    if (!showTabbar) $tabbar.innerHTML = "";
+    if (!showTabbar) $tabbar.replaceChildren();
   }
   if (!showTabbar) setAmbiAura();
-  $app.innerHTML = `<div class="screen">${html}</div>`;
+  $app.replaceChildren(el("div", { class: "screen" }, nodes));
   window.scrollTo(0, 0);
 }
-function on(id, ev, fn) { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); }
+function on(id, ev, fn) { const node = document.getElementById(id); if (node) node.addEventListener(ev, fn); }
 function setFeedback(id, msg, kind = "") {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.className = "fb" + (kind ? " " + kind : "");
-  el.textContent = msg;
+  const node = document.getElementById(id);
+  if (!node) return;
+  node.className = "fb" + (kind ? " " + kind : "");
+  node.textContent = msg;
 }
 function rememberActiveMode(m) {
   if (m === "ambilight" || m === "always") {
@@ -307,9 +370,8 @@ function getLastActiveMode() {
 }
 function legacyCopy(text) {
   const previousFocus = document.activeElement;
-  const field = Object.assign(document.createElement("textarea"), { value: text });
-  field.setAttribute("readonly", "");
-  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+  const field = el("textarea", { readOnly: true, style: { position: "fixed", insetBlockStart: "0", opacity: "0" } });
+  field.value = text;
   document.body.append(field);
   field.select();
   try {
@@ -333,50 +395,83 @@ async function copyText(text) {
 }
 function progress(name) {
   const i = STEPS.indexOf(name);
-  return `<div class="progress">${STEPS.map((_, k) => `<i class="${k <= i ? "on" : ""}"></i>`).join("")}</div>`;
+  return el("div", { class: "progress" }, STEPS.map((_, k) => el("i", k <= i ? { class: "on" } : null)));
 }
 function go(name) { step = name; (screens[name] || screens.settings)(); }
 
 function noToken() {
-  render(`<h1>${T("Veuillez scanner le QR code", "Please scan the QR code")}</h1>
-  <p>${T("Ouvrez l'application « AmbiHue Sync » sur votre téléviseur et scannez le QR code avec l'appareil photo de votre téléphone.",
-         "Open the “AmbiHue Sync” app on your TV and scan the QR code with your phone’s camera.")}</p>`);
+  render([
+    el("h1", null, T("Veuillez scanner le QR code", "Please scan the QR code")),
+    el("p", null, T("Ouvrez l'application « AmbiHue Sync » sur votre téléviseur et scannez le QR code avec l'appareil photo de votre téléphone.",
+      "Open the “AmbiHue Sync” app on your TV and scan the QR code with your phone’s camera.")),
+  ]);
 }
 
 /* ---------- Hue app guide (used in setup and in help) ---------- */
-const guide = () => `
-<ol class="steps">
-  <li>${T("Ouvrez l'<b>application Philips Hue</b> sur votre téléphone.", "Open the <b>Philips Hue app</b> on your phone.")}</li>
-  <li>${T("Appuyez sur <b>Paramètres</b> en bas, puis sur <b>Espaces de divertissement</b>.", "Tap <b>Settings</b> at the bottom, then <b>Entertainment areas</b>.")}</li>
-  <li>${T("Appuyez sur <b>+</b> (créer un espace) et choisissez <b>TV</b> comme type.", "Tap <b>+</b> (create area) and choose <b>TV</b> as the type.")}</li>
-  <li>${T("Sélectionnez les lumières autour du téléviseur – ex.&nbsp;: bandeau LED, barres Play, lampadaires.", "Select the lights around the TV – e.g. light strip, Play bars, floor lamps.")}</li>
-  <li>${T("Placez les lumières sur le plan de la pièce selon leur position réelle : à gauche/droite de la TV, devant ou derrière, en haut ou en bas.", "Place the lights on the room map where they really are: left/right of the TV, in front or behind, high or low.")}</li>
-  <li>${T("Appuyez sur <b>Terminé</b>. Revenez ensuite ici et appuyez sur <b>Actualiser</b>.", "Tap <b>Done</b>. Then come back here and tap <b>Refresh</b>.")}</li>
-</ol>
-<div class="note">${T("Important : une <b>pièce</b> ou une <b>zone</b> ne suffit pas – il faut un <b>espace de divertissement</b>.",
-  "Important: a <b>room</b> or <b>zone</b> is not enough – it has to be an <b>entertainment area</b>.")}</div>`;
+function guideNodes() {
+  return [
+    el("ol", { class: "steps" },
+      el("li", null, ...(fr
+        ? ["Ouvrez l'", el("b", null, "application Philips Hue"), " sur votre téléphone."]
+        : ["Open the ", el("b", null, "Philips Hue app"), " on your phone."])),
+      el("li", null, ...(fr
+        ? ["Appuyez sur ", el("b", null, "Paramètres"), " en bas, puis sur ", el("b", null, "Espaces de divertissement"), "."]
+        : ["Tap ", el("b", null, "Settings"), " at the bottom, then ", el("b", null, "Entertainment areas"), "."])),
+      el("li", null, ...(fr
+        ? ["Appuyez sur ", el("b", null, "+"), " (créer un espace) et choisissez ", el("b", null, "TV"), " comme type."]
+        : ["Tap ", el("b", null, "+"), " (create area) and choose ", el("b", null, "TV"), " as the type."])),
+      el("li", null, T("Sélectionnez les lumières autour du téléviseur – ex.\u00a0: bandeau LED, barres Play, lampadaires.",
+        "Select the lights around the TV – e.g. light strip, Play bars, floor lamps.")),
+      el("li", null, T("Placez les lumières sur le plan de la pièce selon leur position réelle : à gauche/droite de la TV, devant ou derrière, en haut ou en bas.",
+        "Place the lights on the room map where they really are: left/right of the TV, in front or behind, high or low.")),
+      el("li", null, ...(fr
+        ? ["Appuyez sur ", el("b", null, "Terminé"), ". Revenez ensuite ici et appuyez sur ", el("b", null, "Actualiser"), "."]
+        : ["Tap ", el("b", null, "Done"), ". Then come back here and tap ", el("b", null, "Refresh"), "."])),
+    ),
+    el("div", { class: "note" }, ...(fr
+      ? ["Important : une ", el("b", null, "pièce"), " ou une ", el("b", null, "zone"), " ne suffit pas – il faut un ", el("b", null, "espace de divertissement"), "."]
+      : ["Important: a ", el("b", null, "room"), " or ", el("b", null, "zone"), " is not enough – it has to be an ", el("b", null, "entertainment area"), "."])),
+  ];
+}
 
-const faq = () => `
-<details><summary>${T("Comment créer un espace de divertissement", "How to create an entertainment area")}</summary>${guide()}</details>
-<details><summary>${T("Les lumières ne réagissent pas", "The lights don’t react")}</summary>
-<p>${T("Vérifiez que l'Ambilight est activé sur la TV (mode « Avec Ambilight »). Une seule application peut piloter un espace de divertissement à la fois – fermez par ex. Hue Sync sur votre ordinateur.",
-       "Check that Ambilight is switched on (sync mode “While Ambilight is on”). Only one app at a time can drive an entertainment area – close e.g. Hue Sync on your computer.")}</p></details>
-<details><summary>${T("Que se passe-t-il quand l'Ambilight s'éteint ?", "What happens when Ambilight turns off?")}</summary>
-<p>${T("Les lumières reviennent à la scène Hue ou à l'état précédent. Vous les contrôlez ensuite normalement depuis l'application Hue.",
-       "The lights return to the previous Hue scene or state. From then on you control them in the Hue app as usual.")}</p></details>
-<details><summary>${T("Les couleurs ne correspondent pas à l'image", "Colours don’t match the picture")}</summary>
-<p>${T("Positionnez les lumières plus précisément dans l'application Hue (Espaces de divertissement → placer les lumières). La longueur d'un bandeau Hue Gradient est détectée automatiquement et centrée sous la TV.",
-       "Place the lights more precisely in the Hue app (entertainment area → position lights). The app detects the length of a Hue gradient light strip by itself and centres it under the TV.")}</p></details>`;
+function faqNodes() {
+  return [
+    el("details", null,
+      el("summary", null, T("Comment créer un espace de divertissement", "How to create an entertainment area")),
+      guideNodes(),
+    ),
+    el("details", null,
+      el("summary", null, T("Les lumières ne réagissent pas", "The lights don’t react")),
+      el("p", null, T("Vérifiez que l'Ambilight est activé sur la TV (mode « Avec Ambilight »). Une seule application peut piloter un espace de divertissement à la fois – fermez par ex. Hue Sync sur votre ordinateur.",
+        "Check that Ambilight is switched on (sync mode “While Ambilight is on”). Only one app at a time can drive an entertainment area – close e.g. Hue Sync on your computer.")),
+    ),
+    el("details", null,
+      el("summary", null, T("Que se passe-t-il quand l'Ambilight s'éteint ?", "What happens when Ambilight turns off?")),
+      el("p", null, T("Les lumières reviennent à la scène Hue ou à l'état précédent. Vous les contrôlez ensuite normalement depuis l'application Hue.",
+        "The lights return to the previous Hue scene or state. From then on you control them in the Hue app as usual.")),
+    ),
+    el("details", null,
+      el("summary", null, T("Les couleurs ne correspondent pas à l'image", "Colours don’t match the picture")),
+      el("p", null, T("Positionnez les lumières plus précisément dans l'application Hue (Espaces de divertissement → placer les lumières). La longueur d'un bandeau Hue Gradient est détectée automatiquement et centrée sous la TV.",
+        "Place the lights more precisely in the Hue app (entertainment area → position lights). The app detects the length of a Hue gradient light strip by itself and centres it under the TV.")),
+    ),
+  ];
+}
 
-function presetChipsHtml() {
+function presetChipsNodes() {
   const list = Array.isArray(S.presets) ? S.presets : [];
-  if (!list.length) return `<span class="muted" style="font-size:14px">${T("Aucun profil disponible.", "No presets available.")}</span>`;
+  if (!list.length) {
+    return [el("span", { class: "muted", style: { fontSize: "14px" } }, T("Aucun profil disponible.", "No presets available."))];
+  }
   return list.map(p => {
     const active = S.activePreset === p.id;
-    const label = esc(fr ? (p.nameFr || p.nameEn || p.id) : (p.nameEn || p.nameFr || p.id));
-    const del = p.builtin ? "" : `<button type="button" class="chip-del" data-del="${esc(p.id)}" aria-label="${T("Supprimer", "Delete")} ${label}">×</button>`;
-    return `<span class="chip-wrap ${active ? "on" : ""}"><button type="button" class="chip" data-preset="${esc(p.id)}" aria-pressed="${active ? "true" : "false"}">${label}</button>${del}</span>`;
-  }).join("");
+    const label = String(fr ? (p.nameFr || p.nameEn || p.id) : (p.nameEn || p.nameFr || p.id));
+    const pid = String(p.id ?? "");
+    return el("span", { class: active ? "chip-wrap on" : "chip-wrap" },
+      el("button", { type: "button", class: "chip", "data-preset": pid, "aria-pressed": active ? "true" : "false" }, label),
+      !p.builtin && el("button", { type: "button", class: "chip-del", "data-del": pid, "aria-label": `${T("Supprimer", "Delete")} ${label}` }, "×"),
+    );
+  });
 }
 
 function updateCurve() {
@@ -411,32 +506,42 @@ function updateCurve() {
   };
 
   const floorColor = warm ? "#ff9f0a" : "#98989d";
-  const floorLine = floor > 0
-    ? `<line x1="${padL}" y1="${py(floor)}" x2="${padL + w}" y2="${py(floor)}" stroke="${floorColor}" stroke-width="1.5" stroke-dasharray="4 3"/>`
-    : "";
-  const nightNote = S.nightActive
-    ? `<text x="${padL + w - 2}" y="${padT + 10}" text-anchor="end" font-size="10" fill="#30c15a" font-weight="600">${T("Mode nuit", "Night")}</text>`
-    : "";
+  const nodes = [
+    svgEl("defs", null,
+      svgEl("linearGradient", { id: "curve-ambi", x1: "0%", y1: "100%", x2: "100%", y2: "0%" },
+        svgEl("stop", { offset: "0%", "stop-color": "#ff6e4a" }),
+        svgEl("stop", { offset: "50%", "stop-color": "#ffb142" }),
+        svgEl("stop", { offset: "100%", "stop-color": "#29c7ff" }),
+      ),
+    ),
+    svgEl("g", { stroke: "currentColor", "stroke-opacity": "0.12", "stroke-width": "1" },
+      svgEl("line", { x1: padL, y1: py(0), x2: padL + w, y2: py(0) }),
+      svgEl("line", { x1: padL, y1: py(0.5), x2: padL + w, y2: py(0.5) }),
+      svgEl("line", { x1: padL, y1: py(1), x2: padL + w, y2: py(1) }),
+      svgEl("line", { x1: px(0), y1: padT, x2: px(0), y2: padT + h }),
+      svgEl("line", { x1: px(0.5), y1: padT, x2: px(0.5), y2: padT + h }),
+      svgEl("line", { x1: px(1), y1: padT, x2: px(1), y2: padT + h }),
+    ),
+    svgEl("line", { x1: px(0), y1: py(0), x2: px(1), y2: py(1), stroke: "currentColor", "stroke-opacity": "0.3", "stroke-width": "1.2", "stroke-dasharray": "3 3" }),
+  ];
+  if (floor > 0) {
+    nodes.push(svgEl("line", { x1: padL, y1: py(floor), x2: padL + w, y2: py(floor), stroke: floorColor, "stroke-width": "1.5", "stroke-dasharray": "4 3" }));
+  }
+  nodes.push(
+    svgEl("path", { d: sample(whiteBri), fill: "none", stroke: "#98989d", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+    svgEl("path", { d: sample(bri), fill: "none", stroke: "url(#curve-ambi)", "stroke-width": "2.8", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+  );
+  if (S.nightActive) {
+    nodes.push(svgEl("text", { x: padL + w - 2, y: padT + 10, "text-anchor": "end", "font-size": "10", fill: "#30c15a", "font-weight": "600" }, T("Mode nuit", "Night")));
+  }
+  nodes.push(
+    svgEl("text", { x: padL - 4, y: Number(py(1)) + 4, "text-anchor": "end", "font-size": "9.5", fill: "currentColor", opacity: "0.55" }, "100"),
+    svgEl("text", { x: padL - 4, y: Number(py(0.5)) + 3, "text-anchor": "end", "font-size": "9.5", fill: "currentColor", opacity: "0.55" }, "50"),
+    svgEl("text", { x: padL - 4, y: Number(py(0)) + 3, "text-anchor": "end", "font-size": "9.5", fill: "currentColor", opacity: "0.55" }, "0"),
+    svgEl("text", { x: padL + w / 2, y: 126, "text-anchor": "middle", "font-size": "9.5", fill: "currentColor", opacity: "0.55" }, T("Entrée Ambilight (0 → 100 %)", "Ambilight input (0 → 100%)")),
+  );
+  svg.replaceChildren(...nodes);
 
-  svg.innerHTML = `
-    <defs><linearGradient id="curve-ambi" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#ff6e4a"/><stop offset="50%" stop-color="#ffb142"/><stop offset="100%" stop-color="#29c7ff"/></linearGradient></defs>
-    <g stroke="currentColor" stroke-opacity="0.12" stroke-width="1">
-      <line x1="${padL}" y1="${py(0)}" x2="${padL + w}" y2="${py(0)}"/>
-      <line x1="${padL}" y1="${py(0.5)}" x2="${padL + w}" y2="${py(0.5)}"/>
-      <line x1="${padL}" y1="${py(1)}" x2="${padL + w}" y2="${py(1)}"/>
-      <line x1="${px(0)}" y1="${padT}" x2="${px(0)}" y2="${padT + h}"/>
-      <line x1="${px(0.5)}" y1="${padT}" x2="${px(0.5)}" y2="${padT + h}"/>
-      <line x1="${px(1)}" y1="${padT}" x2="${px(1)}" y2="${padT + h}"/>
-    </g>
-    <line x1="${px(0)}" y1="${py(0)}" x2="${px(1)}" y2="${py(1)}" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2" stroke-dasharray="3 3"/>
-    ${floorLine}
-    <path d="${sample(whiteBri)}" fill="none" stroke="#98989d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="${sample(bri)}" fill="none" stroke="url(#curve-ambi)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-    ${nightNote}
-    <text x="${padL - 4}" y="${py(1) * 1 + 4}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">100</text>
-    <text x="${padL - 4}" y="${py(0.5) * 1 + 3}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">50</text>
-    <text x="${padL - 4}" y="${py(0) * 1 + 3}" text-anchor="end" font-size="9.5" fill="currentColor" opacity="0.55">0</text>
-    <text x="${padL + w / 2}" y="126" text-anchor="middle" font-size="9.5" fill="currentColor" opacity="0.55">${T("Entrée Ambilight (0 → 100 %)", "Ambilight input (0 → 100%)")}</text>`;
   const flLeg = document.getElementById("curve-floor-leg");
   if (flLeg) {
     flLeg.style.display = floor > 0 ? "inline-flex" : "none";
@@ -459,22 +564,25 @@ function renderDiagnosticsPanel(resp) {
   lastDiag = resp;
   const d = (resp && resp.diagnostics) || {};
   const srcMap = { processed: "processed", measured: "measured", none: "—" };
-  const src = srcMap[d.activeSource] || esc(d.activeSource || "—");
+  const src = srcMap[d.activeSource] || String(d.activeSource || "—");
   const errs = Array.isArray(d.recentErrors) ? d.recentErrors : [];
-  const errHtml = errs.length
-    ? errs.map(e => `<div class="diag-err-row"><span class="muted">${esc(e.time || "")}</span> ${esc(e.message || "")}</div>`).join("")
-    : `<div class="muted">${T("Aucune erreur récente.", "No recent errors.")}</div>`;
-  box.innerHTML = `
-    <div class="diag-grid">
-      <div class="diag-cell"><small>${T("Source active", "Active source")}</small><b>${src}</b></div>
-      <div class="diag-cell"><small>${T("Durée session", "Session uptime")}</small><b>${fmtUptime(d.sessionUptimeSec)}</b></div>
-      <div class="diag-cell"><small>${T("TV lus / modifiés", "TV read / changed")}</small><b>${Number(d.tvReadFps || 0).toFixed(1)} / ${Number(d.tvChangedFps || 0).toFixed(1)} fps</b></div>
-      <div class="diag-cell"><small>${T("Envoyé Hue / cible", "Hue sent / target")}</small><b>${Number(d.sentFps || 0).toFixed(1)} / ${Number(resp?.targetFps || S.targetFps || 0)} fps</b></div>
-      <div class="diag-cell"><small>${T("Latence TV (moy/max)", "TV latency (avg/max)")}</small><b>${Number(d.avgReadLatencyMs || 0).toFixed(1)} / ${Math.round(Number(d.maxReadLatencyMs || 0))} ms</b></div>
-      <div class="diag-cell"><small>${T("Reconnexions / erreurs", "Reconnects / read errs")}</small><b>${Number(d.reconnects || 0)} / ${Number(d.readErrors || 0)}</b></div>
-    </div>
-    <div class="muted" style="font-size:12px;margin-bottom:6px">${T("Lectures valides", "Valid reads")}: ${Number(d.validReads || 0)} · ${T("Répétées", "Repeated")}: ${Number(d.repeatedReads || 0)} · ${T("Sessions", "Sessions")}: ${Number(d.sessionsStarted || 0)}</div>
-    <div class="diag-errs">${errHtml}</div>`;
+  const cell = (label, val) => el("div", { class: "diag-cell" }, el("small", null, label), el("b", null, val));
+  const errNodes = errs.length
+    ? errs.map(e => el("div", { class: "diag-err-row" }, el("span", { class: "muted" }, String(e.time || "")), " ", String(e.message || "")))
+    : [el("div", { class: "muted" }, T("Aucune erreur récente.", "No recent errors."))];
+  box.replaceChildren(
+    el("div", { class: "diag-grid" },
+      cell(T("Source active", "Active source"), src),
+      cell(T("Durée session", "Session uptime"), fmtUptime(d.sessionUptimeSec)),
+      cell(T("TV lus / modifiés", "TV read / changed"), `${Number(d.tvReadFps || 0).toFixed(1)} / ${Number(d.tvChangedFps || 0).toFixed(1)} fps`),
+      cell(T("Envoyé Hue / cible", "Hue sent / target"), `${Number(d.sentFps || 0).toFixed(1)} / ${Number(resp?.targetFps || S.targetFps || 0)} fps`),
+      cell(T("Latence TV (moy/max)", "TV latency (avg/max)"), `${Number(d.avgReadLatencyMs || 0).toFixed(1)} / ${Math.round(Number(d.maxReadLatencyMs || 0))} ms`),
+      cell(T("Reconnexions / erreurs", "Reconnects / read errs"), `${Number(d.reconnects || 0)} / ${Number(d.readErrors || 0)}`),
+    ),
+    el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "6px" } },
+      `${T("Lectures valides", "Valid reads")}: ${Number(d.validReads || 0)} · ${T("Répétées", "Repeated")}: ${Number(d.repeatedReads || 0)} · ${T("Sessions", "Sessions")}: ${Number(d.sessionsStarted || 0)}`),
+    el("div", { class: "diag-errs" }, errNodes),
+  );
 }
 
 async function identifyLight(name, btn, fbId) {
@@ -503,7 +611,7 @@ function rgbCss(rgb) {
   return `rgb(${r},${g},${b})`;
 }
 
-/* ---------- Faithful 4-view Salon 2.5D Live Visualizer (2-layer cached engine) ---------- */
+/* ---------- Faithful 4-view Salon 2.5D Live Visualizer (2-layer cached SVG DOM engine) ---------- */
 const LIVE_CLAMP = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const LIVE_AVG_RGB = (list, fallback = [52, 58, 74]) => {
   if (!Array.isArray(list) || !list.length) return fallback;
@@ -525,14 +633,16 @@ const LIVE_BLEND = (base, tint, k) => rgbCss([
   base[1] * (1 - k) + tint[1] * k,
   base[2] * (1 - k) + tint[2] * k,
 ]);
-const LIVE_GRAD_STOPS = list => {
-  if (!Array.isArray(list) || !list.length) return `<stop offset="0%" stop-color="#343a4a"/><stop offset="100%" stop-color="#343a4a"/>`;
+function liveGradStopNodes(list) {
+  if (!Array.isArray(list) || !list.length) {
+    return [svgEl("stop", { offset: "0%", "stop-color": "#343a4a" }), svgEl("stop", { offset: "100%", "stop-color": "#343a4a" })];
+  }
   if (list.length === 1) {
     const c = rgbCss(list[0]);
-    return `<stop offset="0%" stop-color="${c}"/><stop offset="100%" stop-color="${c}"/>`;
+    return [svgEl("stop", { offset: "0%", "stop-color": c }), svgEl("stop", { offset: "100%", "stop-color": c })];
   }
-  return list.map((c, i) => `<stop offset="${Math.round((i / (list.length - 1)) * 100)}%" stop-color="${rgbCss(c)}"/>`).join("");
-};
+  return list.map((c, i) => svgEl("stop", { offset: `${Math.round((i / (list.length - 1)) * 100)}%`, "stop-color": rgbCss(c) }));
+}
 
 function liveMakeCam(cam, tgt, f, cx, cy) {
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -585,9 +695,9 @@ function liveKidneyLoop3D(cx, cy, sx, sy, z, angle = -0.14) {
 function livePolyStr(proj, pts) {
   return pts.map(p => { const s = proj(p[0], p[1], p[2]); return `${s.x.toFixed(1)},${s.y.toFixed(1)}`; }).join(" ");
 }
-function liveLineStr(proj, a, b) {
+function liveLine(proj, a, b, attrs) {
   const p1 = proj(a[0], a[1], a[2]), p2 = proj(b[0], b[1], b[2]);
-  return `x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}"`;
+  return svgEl("line", Object.assign({ x1: p1.x.toFixed(1), y1: p1.y.toFixed(1), x2: p2.x.toFixed(1), y2: p2.y.toFixed(1) }, attrs));
 }
 function liveSmoothClosedPath(pts2d, tension = 0.24) {
   const n = pts2d.length;
@@ -640,14 +750,14 @@ function liveDrawPlushCushion(parts, proj, camWorld, x1, x2, y1, y2, z1, z2, col
   const pTop = (x, y) => proj(x, y, z2);
   const drawSide = (a, b, fill, wrapCount = 0) => {
     const q = [proj(a[0], a[1], z2 - 0.01), proj(b[0], b[1], z2 - 0.01), proj(b[0], b[1], z1), proj(a[0], a[1], z1)];
-    parts.push(`<path d="${liveRoundedPolyPath(q, 0.13)}" fill="${fill}" stroke="rgba(20,16,12,0.15)" stroke-width="0.5"/>`);
+    parts.push(svgEl("path", { d: liveRoundedPolyPath(q, 0.13), fill, stroke: "rgba(20,16,12,0.15)", "stroke-width": "0.5" }));
     if (wrapCount > 1) {
       for (let i = 1; i < wrapCount; i++) {
         const t = i / wrapCount;
         const wx = a[0] + (b[0] - a[0]) * t, wy = a[1] + (b[1] - a[1]) * t;
         const pA = proj(wx, wy, z2 - 0.012), pB = proj(wx, wy, z1 + 0.012);
-        parts.push(`<line x1="${pA.x.toFixed(1)}" y1="${pA.y.toFixed(1)}" x2="${pB.x.toFixed(1)}" y2="${pB.y.toFixed(1)}" stroke="rgba(36,30,22,0.22)" stroke-width="1.0" stroke-linecap="round"/>`);
-        parts.push(`<line x1="${(pA.x + 0.95).toFixed(1)}" y1="${pA.y.toFixed(1)}" x2="${(pB.x + 0.95).toFixed(1)}" y2="${pB.y.toFixed(1)}" stroke="rgba(255,253,248,0.22)" stroke-width="0.8" stroke-linecap="round"/>`);
+        parts.push(svgEl("line", { x1: pA.x.toFixed(1), y1: pA.y.toFixed(1), x2: pB.x.toFixed(1), y2: pB.y.toFixed(1), stroke: "rgba(36,30,22,0.22)", "stroke-width": "1.0", "stroke-linecap": "round" }));
+        parts.push(svgEl("line", { x1: (pA.x + 0.95).toFixed(1), y1: pA.y.toFixed(1), x2: (pB.x + 0.95).toFixed(1), y2: pB.y.toFixed(1), stroke: "rgba(255,253,248,0.22)", "stroke-width": "0.8", "stroke-linecap": "round" }));
       }
     }
   };
@@ -668,20 +778,20 @@ function liveDrawPlushCushion(parts, proj, camWorld, x1, x2, y1, y2, z1, z2, col
     pTop(x2 - dx * 0.45, y2 - dy * 0.45), proj(xm, y2 + dy * 0.45, z2 + 0.020),
     pTop(x1 + dx * 0.45, y2 - dy * 0.45), proj(x1 - dx * 0.45, ym, z2 + 0.015),
   ];
-  parts.push(`<path d="${liveSmoothClosedPath(crownPts, 0.21)}" fill="${cols.top}" stroke="${cols.stroke}" stroke-width="0.65"/>`);
+  parts.push(svgEl("path", { d: liveSmoothClosedPath(crownPts, 0.21), fill: cols.top, stroke: cols.stroke, "stroke-width": "0.65" }));
   if (ribDir === "x") {
     for (let i = 1; i < xCount; i++) {
       const rx = x1 + (x2 - x1) * (i / xCount);
       const a = proj(rx, y1 + 0.025, z2 + 0.017), b = proj(rx, y2 - 0.025, z2 + 0.017);
-      parts.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="rgba(36,30,22,0.20)" stroke-width="1.0" stroke-linecap="round"/>`);
-      parts.push(`<line x1="${(a.x + 1.0).toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${(b.x + 1.0).toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="rgba(255,253,248,0.24)" stroke-width="0.85" stroke-linecap="round"/>`);
+      parts.push(svgEl("line", { x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1), stroke: "rgba(36,30,22,0.20)", "stroke-width": "1.0", "stroke-linecap": "round" }));
+      parts.push(svgEl("line", { x1: (a.x + 1.0).toFixed(1), y1: a.y.toFixed(1), x2: (b.x + 1.0).toFixed(1), y2: b.y.toFixed(1), stroke: "rgba(255,253,248,0.24)", "stroke-width": "0.85", "stroke-linecap": "round" }));
     }
   } else if (ribDir === "y") {
     for (let i = 1; i < yCount; i++) {
       const ry = y1 + (y2 - y1) * (i / yCount);
       const a = proj(x1 + 0.025, ry, z2 + 0.017), b = proj(x2 - 0.025, ry, z2 + 0.017);
-      parts.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="rgba(36,30,22,0.20)" stroke-width="0.95" stroke-linecap="round"/>`);
-      parts.push(`<line x1="${a.x.toFixed(1)}" y1="${(a.y - 0.9).toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${(b.y - 0.9).toFixed(1)}" stroke="rgba(255,253,248,0.24)" stroke-width="0.8" stroke-linecap="round"/>`);
+      parts.push(svgEl("line", { x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1), stroke: "rgba(36,30,22,0.20)", "stroke-width": "0.95", "stroke-linecap": "round" }));
+      parts.push(svgEl("line", { x1: a.x.toFixed(1), y1: (a.y - 0.9).toFixed(1), x2: b.x.toFixed(1), y2: (b.y - 0.9).toFixed(1), stroke: "rgba(255,253,248,0.24)", "stroke-width": "0.8", "stroke-linecap": "round" }));
     }
   }
 }
@@ -695,34 +805,34 @@ function liveDrawBackPillow(parts, proj, isThreeQ, x1, x2, yBack, yFront, zBot, 
       proj(x2 + 0.01, yBack, zMid), proj(x2 - 0.035, yBack + 0.04, zTop - 0.01), proj(xm, yBack + 0.05, zTop + 0.03),
       proj(x1 + 0.035, yBack + 0.04, zTop - 0.01), proj(x1 - 0.01, yBack, zMid),
     ];
-    parts.push(`<path d="${liveSmoothClosedPath(backPts, 0.21)}" fill="${backFill}" stroke="rgba(255,252,246,0.24)" stroke-width="0.65"/>`);
+    parts.push(svgEl("path", { d: liveSmoothClosedPath(backPts, 0.21), fill: backFill, stroke: "rgba(255,252,246,0.24)", "stroke-width": "0.65" }));
     const crest = [
       proj(x1 + 0.04, yBack + 0.03, zTop - 0.01), proj(xm, yBack + 0.05, zTop + 0.03), proj(x2 - 0.04, yBack + 0.03, zTop - 0.01),
       proj(x2 - 0.035, yFront, zTop - 0.045), proj(xm, yFront, zTop - 0.025), proj(x1 + 0.035, yFront, zTop - 0.045),
     ];
-    parts.push(`<path d="${liveSmoothClosedPath(crest, 0.22)}" fill="${fill}" stroke="rgba(255,252,246,0.26)" stroke-width="0.6"/>`);
+    parts.push(svgEl("path", { d: liveSmoothClosedPath(crest, 0.22), fill, stroke: "rgba(255,252,246,0.26)", "stroke-width": "0.6" }));
     for (let i = 1; i < ribN; i++) {
       const rx = x1 + (x2 - x1) * (i / ribN);
       const p1 = proj(rx, yBack + 0.03, zTop + 0.005), p2 = proj(rx, yBack, zBot);
-      parts.push(`<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="rgba(36,30,22,0.18)" stroke-width="0.9" stroke-linecap="round"/>`);
-      parts.push(`<line x1="${(p1.x + 0.95).toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${(p2.x + 0.95).toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="${hiCol}" stroke-width="0.8" stroke-linecap="round"/>`);
+      parts.push(svgEl("line", { x1: p1.x.toFixed(1), y1: p1.y.toFixed(1), x2: p2.x.toFixed(1), y2: p2.y.toFixed(1), stroke: "rgba(36,30,22,0.18)", "stroke-width": "0.9", "stroke-linecap": "round" }));
+      parts.push(svgEl("line", { x1: (p1.x + 0.95).toFixed(1), y1: p1.y.toFixed(1), x2: (p2.x + 0.95).toFixed(1), y2: p2.y.toFixed(1), stroke: hiCol, "stroke-width": "0.8", "stroke-linecap": "round" }));
     }
     return;
   }
   const yMid = (yBack + yFront) / 2;
   const sidePts = [proj(x2, yFront + 0.01, zBot + 0.01), proj(x2, yBack + 0.01, zBot + 0.01), proj(x2, yBack - 0.01, zTop - 0.02), proj(x2, yFront - 0.02, zTop - 0.03)];
-  parts.push(`<path d="${liveRoundedPolyPath(sidePts, 0.28)}" fill="${backFill}" stroke="rgba(255,252,246,0.22)" stroke-width="0.6"/>`);
+  parts.push(svgEl("path", { d: liveRoundedPolyPath(sidePts, 0.28), fill: backFill, stroke: "rgba(255,252,246,0.22)", "stroke-width": "0.6" }));
   const pts = [
     proj(x1 + 0.02, yFront + 0.02, zBot), proj(xm, yFront + 0.045, zBot - 0.01), proj(x2 - 0.02, yFront + 0.02, zBot),
     proj(x2 + 0.01, yMid + 0.03, zMid), proj(x2 - 0.03, yBack + 0.04, zTop - 0.01), proj(xm, yBack + 0.02, zTop + 0.025),
     proj(x1 + 0.03, yBack + 0.04, zTop - 0.01), proj(x1 - 0.01, yMid + 0.03, zMid),
   ];
-  parts.push(`<path d="${liveSmoothClosedPath(pts, 0.22)}" fill="${fill}" stroke="rgba(255,252,246,0.24)" stroke-width="0.65"/>`);
+  parts.push(svgEl("path", { d: liveSmoothClosedPath(pts, 0.22), fill, stroke: "rgba(255,252,246,0.24)", "stroke-width": "0.65" }));
   for (let i = 1; i < ribN; i++) {
     const rx = x1 + (x2 - x1) * (i / ribN);
     const p1 = proj(rx, yBack + 0.04, zTop - 0.01), p2 = proj(rx, yFront + 0.01, zBot + 0.02);
-    parts.push(`<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="rgba(36,30,22,0.18)" stroke-width="0.88" stroke-linecap="round"/>`);
-    parts.push(`<line x1="${(p1.x + 0.85).toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${(p2.x + 0.85).toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="${hiCol}" stroke-width="0.75" stroke-linecap="round"/>`);
+    parts.push(svgEl("line", { x1: p1.x.toFixed(1), y1: p1.y.toFixed(1), x2: p2.x.toFixed(1), y2: p2.y.toFixed(1), stroke: "rgba(36,30,22,0.18)", "stroke-width": "0.88", "stroke-linecap": "round" }));
+    parts.push(svgEl("line", { x1: (p1.x + 0.85).toFixed(1), y1: p1.y.toFixed(1), x2: (p2.x + 0.85).toFixed(1), y2: p2.y.toFixed(1), stroke: hiCol, "stroke-width": "0.75", "stroke-linecap": "round" }));
   }
 }
 
@@ -733,11 +843,11 @@ function liveDrawBolster(parts, proj, isThreeQ, x1, x2, y1, y2, z1, z2, fill, si
       proj(x1 + 0.01, y1, zm), proj(xm, y1 - 0.01, z2 + 0.01), proj(x2 - 0.01, y1, zm), proj(x2, ym, z2 - 0.01),
       proj(x2 - 0.01, y2, zm), proj(xm, y2 + 0.01, z2 + 0.01), proj(x1 + 0.01, y2, zm), proj(x1, ym, z2 - 0.01),
     ];
-    parts.push(`<path d="${liveSmoothClosedPath(pts, 0.24)}" fill="${fill}" stroke="rgba(255,252,246,0.30)" stroke-width="0.65"/>`);
+    parts.push(svgEl("path", { d: liveSmoothClosedPath(pts, 0.24), fill, stroke: "rgba(255,252,246,0.30)", "stroke-width": "0.65" }));
     for (let i = 1; i < 6; i++) {
       const ry = y1 + (y2 - y1) * (i / 6);
       const a = proj(x1 + 0.015, ry, z2 - 0.005), b = proj(x2 - 0.015, ry, z2 - 0.005);
-      parts.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="rgba(36,30,22,0.18)" stroke-width="0.85" stroke-linecap="round"/>`);
+      parts.push(svgEl("line", { x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1), stroke: "rgba(36,30,22,0.18)", "stroke-width": "0.85", "stroke-linecap": "round" }));
     }
     return;
   }
@@ -745,48 +855,52 @@ function liveDrawBolster(parts, proj, isThreeQ, x1, x2, y1, y2, z1, z2, fill, si
     proj(x2, y1 + 0.02, z1 + 0.01), proj(x2, ym, z1 - 0.005), proj(x2, y2 - 0.02, z1 + 0.01), proj(xm, y2 + 0.01, zm + 0.01),
     proj(x1 + 0.01, y2 - 0.03, z2), proj(x1, ym, z2 + 0.015), proj(x1 + 0.01, y1 + 0.03, z2), proj(xm, y1 - 0.01, zm + 0.01),
   ];
-  parts.push(`<path d="${liveSmoothClosedPath(pts, 0.25)}" fill="${fill}" stroke="rgba(255,252,246,0.30)" stroke-width="0.65"/>`);
+  parts.push(svgEl("path", { d: liveSmoothClosedPath(pts, 0.25), fill, stroke: "rgba(255,252,246,0.30)", "stroke-width": "0.65" }));
   const cap = [proj(x1 + 0.02, y2 - 0.01, zm + 0.02), proj(xm, y2 + 0.015, z2 - 0.01), proj(x2 - 0.01, y2 - 0.01, zm), proj(xm, y2 + 0.005, z1 + 0.01)];
-  parts.push(`<path d="${liveSmoothClosedPath(cap, 0.28)}" fill="${sideFill}" stroke="rgba(255,252,246,0.22)" stroke-width="0.5"/>`);
+  parts.push(svgEl("path", { d: liveSmoothClosedPath(cap, 0.28), fill: sideFill, stroke: "rgba(255,252,246,0.22)", "stroke-width": "0.5" }));
   for (let i = 1; i < 6; i++) {
     const ry = y1 + (y2 - y1) * (i / 6);
     const a = proj(x1 + 0.015, ry, z2 - 0.005), b = proj(x2 - 0.005, ry, z1 + 0.02);
-    parts.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="rgba(36,30,22,0.19)" stroke-width="0.85" stroke-linecap="round"/>`);
-    parts.push(`<line x1="${a.x.toFixed(1)}" y1="${(a.y - 0.8).toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${(b.y - 0.8).toFixed(1)}" stroke="${hiCol}" stroke-width="0.7" stroke-linecap="round"/>`);
+    parts.push(svgEl("line", { x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1), stroke: "rgba(36,30,22,0.19)", "stroke-width": "0.85", "stroke-linecap": "round" }));
+    parts.push(svgEl("line", { x1: a.x.toFixed(1), y1: (a.y - 0.8).toFixed(1), x2: b.x.toFixed(1), y2: (b.y - 0.8).toFixed(1), stroke: hiCol, "stroke-width": "0.7", "stroke-linecap": "round" }));
   }
 }
 
-// Build the static room + furniture layers ONCE per view switch (keeps ~530 static SVG shapes untouched during 450 ms ticks!)
+// Build the static room + furniture SVG DOM layers ONCE per view switch (~470 static shapes never torn down on 450 ms ticks!)
 function buildLiveStaticView(viewName) {
   const openLine1 = T("Pièce", "Open");
   const openLine2 = T("ouverte →", "room →");
   const rearLbl = T("Mur arrière →", "Rear wall →");
-  const defs = `<defs id="lv-defs-static">
-    <filter id="live-blur-ambi" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="14"/></filter>
-    <filter id="live-blur-lamp" x="-120%" y="-120%" width="340%" height="340%"><feGaussianBlur stdDeviation="16"/></filter>
-    <filter id="live-blur-orb" x="-120%" y="-120%" width="340%" height="340%"><feGaussianBlur stdDeviation="8"/></filter>
-    <filter id="live-blur-floor" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="12"/></filter>
-    <linearGradient id="live-open-light" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#c6d4f0" stop-opacity="0"/><stop offset="100%" stop-color="#dbe6fa" stop-opacity="0.10"/></linearGradient>
-    <linearGradient id="live-ceil" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3c4458"/><stop offset="100%" stop-color="#4c556b"/></linearGradient>
-    <linearGradient id="live-sheen" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fff" stop-opacity=".14"/><stop offset="44%" stop-color="#fff" stop-opacity=".025"/><stop offset="100%" stop-color="#fff" stop-opacity="0"/></linearGradient>
-    <linearGradient id="live-wall-tv" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#586278"/><stop offset="100%" stop-color="#464f64"/></linearGradient>
-    <linearGradient id="live-floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#586276"/><stop offset="100%" stop-color="#414a5c"/></linearGradient>
-    <linearGradient id="live-oled" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0e111a"/><stop offset="100%" stop-color="#0b0e15"/></linearGradient>
-    <linearGradient id="live-oak-top" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#b59168"/><stop offset="100%" stop-color="#a6835c"/></linearGradient>
-    <linearGradient id="live-sofa-top" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#cac3b7"/><stop offset="100%" stop-color="#b9b1a5"/></linearGradient>
-    <linearGradient id="live-pillow" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#d6cfc3"/><stop offset="100%" stop-color="#b3aba0"/></linearGradient>
-    <linearGradient id="live-pillow-back" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#c2bbb0"/><stop offset="100%" stop-color="#9e978c"/></linearGradient>
-    <linearGradient id="live-front-wall" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#525c72"/><stop offset="82%" stop-color="#4b5469"/><stop offset="100%" stop-color="#555f75"/></linearGradient>
-    <linearGradient id="live-top-floor" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#4d566b"/><stop offset="82%" stop-color="#485165"/><stop offset="100%" stop-color="#525c72"/></linearGradient>
-    <linearGradient id="live-g-top" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#343a4a"/><stop offset="100%" stop-color="#343a4a"/></linearGradient>
-    <linearGradient id="live-g-bot" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#343a4a"/><stop offset="100%" stop-color="#343a4a"/></linearGradient>
-    <linearGradient id="live-g-left" x1="0%" y1="100%" x2="0%" y2="0%"><stop offset="0%" stop-color="#343a4a"/><stop offset="100%" stop-color="#343a4a"/></linearGradient>
-    <linearGradient id="live-g-right" x1="0%" y1="100%" x2="0%" y2="0%"><stop offset="0%" stop-color="#343a4a"/><stop offset="100%" stop-color="#343a4a"/></linearGradient>
-  </defs><defs id="lv-defs-strips"></defs>`;
+  const linGrad = (id, x1, y1, x2, y2, stops) => svgEl("linearGradient", { id, x1, y1, x2, y2 },
+    stops.map(([offset, color, op]) => svgEl("stop", op !== undefined ? { offset, "stop-color": color, "stop-opacity": op } : { offset, "stop-color": color })));
+  const blurFilter = (id, x, y, w, h, sd) => svgEl("filter", { id, x, y, width: w, height: h }, svgEl("feGaussianBlur", { stdDeviation: sd }));
 
+  const defsStatic = svgEl("defs", { id: "lv-defs-static" },
+    blurFilter("live-blur-ambi", "-60%", "-60%", "220%", "220%", "14"),
+    blurFilter("live-blur-lamp", "-120%", "-120%", "340%", "340%", "16"),
+    blurFilter("live-blur-orb", "-120%", "-120%", "340%", "340%", "8"),
+    blurFilter("live-blur-floor", "-60%", "-60%", "220%", "220%", "12"),
+    linGrad("live-open-light", "0", "0", "1", "0", [["0%", "#c6d4f0", "0"], ["100%", "#dbe6fa", "0.10"]]),
+    linGrad("live-ceil", "0", "0", "0", "1", [["0%", "#3c4458"], ["100%", "#4c556b"]]),
+    linGrad("live-sheen", "0", "0", "1", "1", [["0%", "#fff", ".14"], ["44%", "#fff", ".025"], ["100%", "#fff", "0"]]),
+    linGrad("live-wall-tv", "0", "0", "0", "1", [["0%", "#586278"], ["100%", "#464f64"]]),
+    linGrad("live-floor", "0", "0", "0", "1", [["0%", "#586276"], ["100%", "#414a5c"]]),
+    linGrad("live-oled", "0", "0", "1", "1", [["0%", "#0e111a"], ["100%", "#0b0e15"]]),
+    linGrad("live-oak-top", "0", "0", "1", "0", [["0%", "#b59168"], ["100%", "#a6835c"]]),
+    linGrad("live-sofa-top", "0", "0", "1", "1", [["0%", "#cac3b7"], ["100%", "#b9b1a5"]]),
+    linGrad("live-pillow", "0", "0", "0", "1", [["0%", "#d6cfc3"], ["100%", "#b3aba0"]]),
+    linGrad("live-pillow-back", "0", "0", "0", "1", [["0%", "#c2bbb0"], ["100%", "#9e978c"]]),
+    linGrad("live-front-wall", "0", "0", "1", "0", [["0%", "#525c72"], ["82%", "#4b5469"], ["100%", "#555f75"]]),
+    linGrad("live-top-floor", "0", "0", "1", "0", [["0%", "#4d566b"], ["82%", "#485165"], ["100%", "#525c72"]]),
+    linGrad("live-g-top", "0%", "0%", "100%", "0%", [["0%", "#343a4a"], ["100%", "#343a4a"]]),
+    linGrad("live-g-bot", "0%", "0%", "100%", "0%", [["0%", "#343a4a"], ["100%", "#343a4a"]]),
+    linGrad("live-g-left", "0%", "100%", "0%", "0%", [["0%", "#343a4a"], ["100%", "#343a4a"]]),
+    linGrad("live-g-right", "0%", "100%", "0%", "0%", [["0%", "#343a4a"], ["100%", "#343a4a"]]),
+  );
+  const defsStrips = svgEl("defs", { id: "lv-defs-strips" });
   const room = [];
   const furn = [];
-  let standby = "";
+  let standbyNode = null;
 
   if (viewName === "iso" || viewName === "threeq") {
     const isThreeQ = viewName === "threeq";
@@ -794,133 +908,135 @@ function buildLiveStaticView(viewName) {
     const camWorld = isThreeQ ? LIVE_CAM_3Q_POS : LIVE_CAM_ISO_POS;
     const xOpen = 2.45;
 
-    room.push(`<polygon points="${livePolyStr(proj, [[-1, -1.1, 1], [xOpen, -1.1, 1], [xOpen, 1, 1], [-1, 1, 1]])}" fill="url(#live-ceil)"/>`);
-    room.push(`<polygon points="${livePolyStr(proj, [[-1, 1, 1], [xOpen, 1, 1], [xOpen, 1, -1], [-1, 1, -1]])}" fill="url(#live-wall-tv)"/>`);
-    room.push(`<polygon id="lv-wall-l" points="${livePolyStr(proj, [[-1, -1.02, 1], [-1, 1, 1], [-1, 1, -1], [-1, -1.02, -1]])}" fill="#4f586e"/>`);
+    room.push(svgEl("polygon", { points: livePolyStr(proj, [[-1, -1.1, 1], [xOpen, -1.1, 1], [xOpen, 1, 1], [-1, 1, 1]]), fill: "url(#live-ceil)" }));
+    room.push(svgEl("polygon", { points: livePolyStr(proj, [[-1, 1, 1], [xOpen, 1, 1], [xOpen, 1, -1], [-1, 1, -1]]), fill: "url(#live-wall-tv)" }));
+    room.push(svgEl("polygon", { id: "lv-wall-l", points: livePolyStr(proj, [[-1, -1.02, 1], [-1, 1, 1], [-1, 1, -1], [-1, -1.02, -1]]), fill: "#4f586e" }));
     if (isThreeQ) {
-      room.push(`<polygon id="lv-wall-r" points="${livePolyStr(proj, [[-1, -1, 1], [xOpen, -1, 1], [xOpen, -1, -1], [-1, -1, -1]])}" fill="#525b71"/>`);
+      room.push(svgEl("polygon", { id: "lv-wall-r", points: livePolyStr(proj, [[-1, -1, 1], [xOpen, -1, 1], [xOpen, -1, -1], [-1, -1, -1]]), fill: "#525b71" }));
     }
-    room.push(`<polygon points="${livePolyStr(proj, [[-1, 1, -1], [xOpen, 1, -1], [xOpen, -1.05, -1], [-1, -1.05, -1]])}" fill="url(#live-floor)"/>`);
+    room.push(svgEl("polygon", { points: livePolyStr(proj, [[-1, 1, -1], [xOpen, 1, -1], [xOpen, -1.05, -1], [-1, -1.05, -1]]), fill: "url(#live-floor)" }));
     if (!isThreeQ) {
-      room.push(`<rect x="275" y="0" width="85" height="220" fill="url(#live-open-light)"/>`);
+      room.push(svgEl("rect", { x: 275, y: 0, width: 85, height: 220, fill: "url(#live-open-light)" }));
     }
 
     // 45° diagonal square floor tiles
-    room.push(`<g stroke="rgba(255,255,255,0.125)" stroke-width="0.72">`);
+    const tileLines = [];
     for (let k = -4.2; k <= 5.4; k += 0.44) {
       const s1 = liveClipRectSeg((k - 1.25 * (-1.1)) / 1.48, -1.1, (k - 1.25 * 1.1) / 1.48, 1.1, -1.0, xOpen, -1.04, 1.0);
-      if (s1) room.push(`<line ${liveLineStr(proj, [s1[0][0], s1[0][1], -1], [s1[1][0], s1[1][1], -1])}/>`);
+      if (s1) tileLines.push(liveLine(proj, [s1[0][0], s1[0][1], -1], [s1[1][0], s1[1][1], -1]));
       const s2 = liveClipRectSeg((k + 1.25 * (-1.1)) / 1.48, -1.1, (k + 1.25 * 1.1) / 1.48, 1.1, -1.0, xOpen, -1.04, 1.0);
-      if (s2) room.push(`<line ${liveLineStr(proj, [s2[0][0], s2[0][1], -1], [s2[1][0], s2[1][1], -1])}/>`);
+      if (s2) tileLines.push(liveLine(proj, [s2[0][0], s2[0][1], -1], [s2[1][0], s2[1][1], -1]));
     }
-    room.push(`</g>`);
+    room.push(svgEl("g", { stroke: "rgba(255,255,255,0.125)", "stroke-width": "0.72" }, tileLines));
 
     if (!isThreeQ) {
-      room.push(`<line ${liveLineStr(proj, [1.05, 0.96, -0.99], [1.05, -0.78, -0.99])} stroke="rgba(255,255,255,0.18)" stroke-width="0.9" stroke-dasharray="3.5 3.5"/>`);
-      room.push(`<text x="349" y="128" text-anchor="end" font-size="8" fill="rgba(255,255,255,0.58)">${openLine1}</text>`);
-      room.push(`<text x="349" y="138" text-anchor="end" font-size="8" fill="rgba(255,255,255,0.58)">${openLine2}</text>`);
+      room.push(liveLine(proj, [1.05, 0.96, -0.99], [1.05, -0.78, -0.99], { stroke: "rgba(255,255,255,0.18)", "stroke-width": "0.9", "stroke-dasharray": "3.5 3.5" }));
+      room.push(svgEl("text", { x: 349, y: 128, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.58)" }, openLine1));
+      room.push(svgEl("text", { x: 349, y: 138, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.58)" }, openLine2));
     }
 
-    room.push(`<line ${liveLineStr(proj, [-1, 1, -1], [-1, 1, 1])} stroke="rgba(0,0,0,0.22)" stroke-width="1.2"/>`);
+    room.push(liveLine(proj, [-1, 1, -1], [-1, 1, 1], { stroke: "rgba(0,0,0,0.22)", "stroke-width": "1.2" }));
     if (isThreeQ) {
-      room.push(`<line ${liveLineStr(proj, [-1, -1, -1], [-1, -1, 1])} stroke="rgba(0,0,0,0.22)" stroke-width="1.2"/>`);
-      room.push(`<polygon points="${livePolyStr(proj, [[-1, -1, -0.92], [xOpen, -1, -0.92], [xOpen, -1, -1], [-1, -1, -1]])}" fill="rgba(255,255,255,0.13)"/>`);
+      room.push(liveLine(proj, [-1, -1, -1], [-1, -1, 1], { stroke: "rgba(0,0,0,0.22)", "stroke-width": "1.2" }));
+      room.push(svgEl("polygon", { points: livePolyStr(proj, [[-1, -1, -0.92], [xOpen, -1, -0.92], [xOpen, -1, -1], [-1, -1, -1]]), fill: "rgba(255,255,255,0.13)" }));
     }
-    room.push(`<line ${liveLineStr(proj, [-1, 1, 0.96], [xOpen, 1, 0.96])} stroke="rgba(255,255,255,0.16)" stroke-width="0.9"/>`);
-    room.push(`<polygon points="${livePolyStr(proj, [[-1, 1, -0.92], [xOpen, 1, -0.92], [xOpen, 1, -1], [-1, 1, -1]])}" fill="rgba(255,255,255,0.13)"/>`);
-    room.push(`<polygon points="${livePolyStr(proj, [[-1, -1.02, -0.92], [-1, 1, -0.92], [-1, 1, -1], [-1, -1.02, -1]])}" fill="rgba(255,255,255,0.12)"/>`);
+    room.push(liveLine(proj, [-1, 1, 0.96], [xOpen, 1, 0.96], { stroke: "rgba(255,255,255,0.16)", "stroke-width": "0.9" }));
+    room.push(svgEl("polygon", { points: livePolyStr(proj, [[-1, 1, -0.92], [xOpen, 1, -0.92], [xOpen, 1, -1], [-1, 1, -1]]), fill: "rgba(255,255,255,0.13)" }));
+    room.push(svgEl("polygon", { points: livePolyStr(proj, [[-1, -1.02, -0.92], [-1, 1, -0.92], [-1, 1, -1], [-1, -1.02, -1]]), fill: "rgba(255,255,255,0.12)" }));
 
     // Left wall: French door + asymmetric 1/3+2/3 2-panel window + roller-shutter header box
     const drawShutter = (y1, y2, zBot, zTop, slats) => {
-      room.push(`<polygon points="${livePolyStr(proj, [[-0.995, y1, zTop], [-0.995, y2, zTop], [-0.995, y2, zBot], [-0.995, y1, zBot]])}" fill="#768098" stroke="rgba(255,255,255,0.36)" stroke-width="0.9"/>`);
+      room.push(svgEl("polygon", { points: livePolyStr(proj, [[-0.995, y1, zTop], [-0.995, y2, zTop], [-0.995, y2, zBot], [-0.995, y1, zBot]]), fill: "#768098", stroke: "rgba(255,255,255,0.36)", "stroke-width": "0.9" }));
       const mY = 0.04, mZ = 0.055;
-      room.push(`<polygon points="${livePolyStr(proj, [[-0.992, y1 - mY, zTop - mZ], [-0.992, y2 + mY, zTop - mZ], [-0.992, y2 + mY, zBot + mZ], [-0.992, y1 - mY, zBot + mZ]])}" fill="#353f52"/>`);
+      room.push(svgEl("polygon", { points: livePolyStr(proj, [[-0.992, y1 - mY, zTop - mZ], [-0.992, y2 + mY, zTop - mZ], [-0.992, y2 + mY, zBot + mZ], [-0.992, y1 - mY, zBot + mZ]]), fill: "#353f52" }));
       for (let i = 1; i < slats; i++) {
         const z = zBot + mZ + (zTop - zBot - 2 * mZ) * (i / slats);
-        room.push(`<line ${liveLineStr(proj, [-0.99, y1 - mY, z], [-0.99, y2 + mY, z])} stroke="rgba(255,255,255,0.14)" stroke-width="0.65"/>`);
+        room.push(liveLine(proj, [-0.99, y1 - mY, z], [-0.99, y2 + mY, z], { stroke: "rgba(255,255,255,0.14)", "stroke-width": "0.65" }));
       }
     };
-    room.push(`<polygon points="${livePolyStr(proj, [[-0.993, 0.90, 0.84], [-0.993, -0.78, 0.84], [-0.993, -0.78, 0.65], [-0.993, 0.90, 0.65]])}" fill="#6e778e" stroke="rgba(255,255,255,0.28)" stroke-width="0.8"/>`);
+    room.push(svgEl("polygon", { points: livePolyStr(proj, [[-0.993, 0.90, 0.84], [-0.993, -0.78, 0.84], [-0.993, -0.78, 0.65], [-0.993, 0.90, 0.65]]), fill: "#6e778e", stroke: "rgba(255,255,255,0.28)", "stroke-width": "0.8" }));
     drawShutter(0.88, 0.42, -0.98, 0.65, 11);
-    room.push(`<line ${liveLineStr(proj, [-0.988, 0.84, -0.22], [-0.988, 0.46, -0.22])} stroke="rgba(255,255,255,0.36)" stroke-width="1.5"/>`);
+    room.push(liveLine(proj, [-0.988, 0.84, -0.22], [-0.988, 0.46, -0.22], { stroke: "rgba(255,255,255,0.36)", "stroke-width": "1.5" }));
     drawShutter(0.36, -0.76, -0.20, 0.65, 8);
-    room.push(`<line ${liveLineStr(proj, [-0.988, -0.36, -0.18], [-0.988, -0.36, 0.63])} stroke="#8892ab" stroke-width="2.4"/>`);
-    room.push(`<line ${liveLineStr(proj, [-0.985, 0.38, -0.21], [-0.985, -0.78, -0.21])} stroke="rgba(255,255,255,0.36)" stroke-width="1.5"/>`);
+    room.push(liveLine(proj, [-0.988, -0.36, -0.18], [-0.988, -0.36, 0.63], { stroke: "#8892ab", "stroke-width": "2.4" }));
+    room.push(liveLine(proj, [-0.985, 0.38, -0.21], [-0.985, -0.78, -0.21], { stroke: "rgba(255,255,255,0.36)", "stroke-width": "1.5" }));
 
     // Physical 4-spot black/oak fixtures (TV wall + rear wall behind right half of sofa)
     const drawFixture = (yWall, yOff, xs) => {
       const mid = (xs[0] + xs[xs.length - 1]) / 2, zF = 0.68;
       const can = proj(mid, yWall, zF + 0.01);
-      furn.push(`<circle cx="${can.x.toFixed(1)}" cy="${can.y.toFixed(1)}" r="${(3.4 * can.scale).toFixed(1)}" fill="#121620" stroke="rgba(255,255,255,0.28)" stroke-width="0.7"/>`);
-      furn.push(`<line ${liveLineStr(proj, [xs[0], yWall, zF], [xs[xs.length - 1], yWall, zF])} stroke="#141822" stroke-width="2.5" stroke-linecap="round"/>`);
-      furn.push(`<line ${liveLineStr(proj, [xs[0], yWall, zF], [xs[xs.length - 1], yWall, zF])} stroke="rgba(255,255,255,0.22)" stroke-width="0.7" stroke-linecap="round"/>`);
+      furn.push(svgEl("circle", { cx: can.x.toFixed(1), cy: can.y.toFixed(1), r: (3.4 * can.scale).toFixed(1), fill: "#121620", stroke: "rgba(255,255,255,0.28)", "stroke-width": "0.7" }));
+      furn.push(liveLine(proj, [xs[0], yWall, zF], [xs[xs.length - 1], yWall, zF], { stroke: "#141822", "stroke-width": "2.5", "stroke-linecap": "round" }));
+      furn.push(liveLine(proj, [xs[0], yWall, zF], [xs[xs.length - 1], yWall, zF], { stroke: "rgba(255,255,255,0.22)", "stroke-width": "0.7", "stroke-linecap": "round" }));
       xs.forEach((sx, si) => {
         const sp = proj(sx, yWall + yOff, zF);
-        furn.push(`<rect x="${(sp.x - 2.1).toFixed(1)}" y="${(sp.y - 2.8).toFixed(1)}" width="4.2" height="5.2" rx="1.2" fill="#c69f72" stroke="#181c26" stroke-width="0.6"/>`);
+        furn.push(svgEl("rect", { x: (sp.x - 2.1).toFixed(1), y: (sp.y - 2.8).toFixed(1), width: "4.2", height: "5.2", rx: "1.2", fill: "#c69f72", stroke: "#181c26", "stroke-width": "0.6" }));
         if (si === 1 || si === 2) {
-          furn.push(`<circle cx="${sp.x.toFixed(1)}" cy="${(sp.y - 3.6).toFixed(1)}" r="2.2" fill="#9ea8bd" opacity="0.72" stroke="rgba(255,255,255,0.32)" stroke-width="0.5"/>`);
+          furn.push(svgEl("circle", { cx: sp.x.toFixed(1), cy: (sp.y - 3.6).toFixed(1), r: "2.2", fill: "#9ea8bd", opacity: "0.72", stroke: "rgba(255,255,255,0.32)", "stroke-width": "0.5" }));
         }
       });
     };
     drawFixture(0.965, -0.02, [0.06, 0.23, 0.39, 0.56]);
     if (isThreeQ) drawFixture(-0.965, 0.02, [-0.02, 0.15, 0.33, 0.50]);
 
-    // Furniture builders (painted over lv-wash so Ambilight glows behind the TV & onto the floor!)
     const drawTvUnit = () => {
       const out = [];
       const x1 = -0.60, x2 = 0.60, yB = 0.97, yF = 0.73, zBot = -0.90, zTop = -0.45;
-      out.push(`<polygon points="${livePolyStr(proj, [[x1 - 0.03, yB, -0.995], [x2 + 0.03, yB, -0.995], [x2 + 0.04, yF - 0.03, -0.995], [x1 - 0.04, yF - 0.03, -0.995]])}" fill="rgba(0,0,0,0.26)"/>`);
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[x1 - 0.03, yB, -0.995], [x2 + 0.03, yB, -0.995], [x2 + 0.04, yF - 0.03, -0.995], [x1 - 0.04, yF - 0.03, -0.995]]), fill: "rgba(0,0,0,0.26)" }));
       [[-0.55, yF + 0.03], [0.55, yF + 0.03], [-0.55, yB - 0.03], [0.55, yB - 0.03]].forEach(([lx, ly]) => {
-        out.push(`<line ${liveLineStr(proj, [lx, ly, zBot], [lx, ly, -0.99])} stroke="#96744f" stroke-width="2.4" stroke-linecap="round"/>`);
+        out.push(liveLine(proj, [lx, ly, zBot], [lx, ly, -0.99], { stroke: "#96744f", "stroke-width": "2.4", "stroke-linecap": "round" }));
       });
       if (isThreeQ) {
-        out.push(`<polygon points="${livePolyStr(proj, [[x2, yB, zTop], [x2, yF, zTop], [x2, yF, zBot], [x2, yB, zBot]])}" fill="#8e6d4a" stroke="rgba(0,0,0,0.20)" stroke-width="0.6"/>`);
+        out.push(svgEl("polygon", { points: livePolyStr(proj, [[x2, yB, zTop], [x2, yF, zTop], [x2, yF, zBot], [x2, yB, zBot]]), fill: "#8e6d4a", stroke: "rgba(0,0,0,0.20)", "stroke-width": "0.6" }));
       }
-      out.push(`<polygon points="${livePolyStr(proj, [[x1, yB, zTop], [x2, yB, zTop], [x2, yF, zTop], [x1, yF, zTop]])}" fill="url(#live-oak-top)" stroke="rgba(255,244,224,0.32)" stroke-width="0.65"/>`);
-      out.push(`<polygon points="${livePolyStr(proj, [[x1, yF, zTop], [x2, yF, zTop], [x2, yF, zBot], [x1, yF, zBot]])}" fill="#a07c56" stroke="rgba(0,0,0,0.24)" stroke-width="0.7"/>`);
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[x1, yB, zTop], [x2, yB, zTop], [x2, yF, zTop], [x1, yF, zTop]]), fill: "url(#live-oak-top)", stroke: "rgba(255,244,224,0.32)", "stroke-width": "0.65" }));
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[x1, yF, zTop], [x2, yF, zTop], [x2, yF, zBot], [x1, yF, zBot]]), fill: "#a07c56", stroke: "rgba(0,0,0,0.24)", "stroke-width": "0.7" }));
       const drawSlats = (sx1, sx2) => {
-        out.push(`<polygon points="${livePolyStr(proj, [[sx1, yF - 0.005, zTop - 0.03], [sx2, yF - 0.005, zTop - 0.03], [sx2, yF - 0.005, zBot + 0.03], [sx1, yF - 0.005, zBot + 0.03]])}" fill="#8e6d4a"/>`);
+        out.push(svgEl("polygon", { points: livePolyStr(proj, [[sx1, yF - 0.005, zTop - 0.03], [sx2, yF - 0.005, zTop - 0.03], [sx2, yF - 0.005, zBot + 0.03], [sx1, yF - 0.005, zBot + 0.03]]), fill: "#8e6d4a" }));
         for (let i = 1; i <= 9; i++) {
           const sx = sx1 + (sx2 - sx1) * (i / 10);
-          out.push(`<line ${liveLineStr(proj, [sx, yF - 0.008, zTop - 0.03], [sx, yF - 0.008, zBot + 0.03])} stroke="rgba(28,18,9,0.46)" stroke-width="0.9"/>`);
+          out.push(liveLine(proj, [sx, yF - 0.008, zTop - 0.03], [sx, yF - 0.008, zBot + 0.03], { stroke: "rgba(28,18,9,0.46)", "stroke-width": "0.9" }));
         }
       };
       drawSlats(-0.57, -0.20);
       drawSlats(0.20, 0.57);
-      out.push(`<polygon points="${livePolyStr(proj, [[-0.18, yF - 0.005, zTop - 0.04], [0.18, yF - 0.005, zTop - 0.04], [0.18, yF - 0.005, zBot + 0.04], [-0.18, yF - 0.005, zBot + 0.04]])}" fill="#28211b"/>`);
-      out.push(`<line ${liveLineStr(proj, [-0.18, yF - 0.006, -0.68], [0.18, yF - 0.006, -0.68])} stroke="#aa845c" stroke-width="1.6"/>`);
-      out.push(`<polygon points="${livePolyStr(proj, [[-0.08, yF - 0.008, -0.60], [0.12, yF - 0.008, -0.60], [0.12, yF - 0.008, -0.66], [-0.08, yF - 0.008, -0.66]])}" fill="#0e1118"/>`);
-      out.push(`<polygon points="${livePolyStr(proj, [[-0.13, yF - 0.008, -0.78], [0.13, yF - 0.008, -0.78], [0.13, yF - 0.008, -0.84], [-0.13, yF - 0.008, -0.84]])}" fill="#cca06e" opacity="0.92"/>`);
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[-0.18, yF - 0.005, zTop - 0.04], [0.18, yF - 0.005, zTop - 0.04], [0.18, yF - 0.005, zBot + 0.04], [-0.18, yF - 0.005, zBot + 0.04]]), fill: "#28211b" }));
+      out.push(liveLine(proj, [-0.18, yF - 0.006, -0.68], [0.18, yF - 0.006, -0.68], { stroke: "#aa845c", "stroke-width": "1.6" }));
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[-0.08, yF - 0.008, -0.60], [0.12, yF - 0.008, -0.60], [0.12, yF - 0.008, -0.66], [-0.08, yF - 0.008, -0.66]]), fill: "#0e1118" }));
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[-0.13, yF - 0.008, -0.78], [0.13, yF - 0.008, -0.78], [0.13, yF - 0.008, -0.84], [-0.13, yF - 0.008, -0.84]]), fill: "#cca06e", opacity: "0.92" }));
       const tvL = -0.47, tvR = 0.47, tvY = 0.89, tvT = 0.36, tvB = -0.37;
-      out.push(`<line ${liveLineStr(proj, [-0.26, tvY, tvB], [-0.28, tvY - 0.05, -0.45])} stroke="#2c3445" stroke-width="1.8" stroke-linecap="round"/>`);
-      out.push(`<line ${liveLineStr(proj, [0.26, tvY, tvB], [0.28, tvY - 0.05, -0.45])} stroke="#2c3445" stroke-width="1.8" stroke-linecap="round"/>`);
-      out.push(`<polygon points="${livePolyStr(proj, [[tvL, tvY, tvT], [tvR, tvY, tvT], [tvR, tvY, tvB], [tvL, tvY, tvB]])}" fill="url(#live-oled)" stroke="rgba(255,255,255,0.40)" stroke-width="1.15"/>`);
-      out.push(`<polygon points="${livePolyStr(proj, [[tvL + 0.02, tvY - 0.002, tvT - 0.02], [tvL + 0.48, tvY - 0.002, tvT - 0.02], [tvL + 0.24, tvY - 0.002, tvB + 0.02], [tvL + 0.02, tvY - 0.002, tvB + 0.02]])}" fill="url(#live-sheen)"/>`);
+      out.push(liveLine(proj, [-0.26, tvY, tvB], [-0.28, tvY - 0.05, -0.45], { stroke: "#2c3445", "stroke-width": "1.8", "stroke-linecap": "round" }));
+      out.push(liveLine(proj, [0.26, tvY, tvB], [0.28, tvY - 0.05, -0.45], { stroke: "#2c3445", "stroke-width": "1.8", "stroke-linecap": "round" }));
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[tvL, tvY, tvT], [tvR, tvY, tvT], [tvR, tvY, tvB], [tvL, tvY, tvB]]), fill: "url(#live-oled)", stroke: "rgba(255,255,255,0.40)", "stroke-width": "1.15" }));
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[tvL + 0.02, tvY - 0.002, tvT - 0.02], [tvL + 0.48, tvY - 0.002, tvT - 0.02], [tvL + 0.24, tvY - 0.002, tvB + 0.02], [tvL + 0.02, tvY - 0.002, tvB + 0.02]]), fill: "url(#live-sheen)" }));
       const led = proj(0, tvY - 0.004, tvB + 0.04);
-      standby = `<circle cx="${led.x.toFixed(1)}" cy="${led.y.toFixed(1)}" r="1.4" fill="rgba(255,255,255,0.68)"/>`;
-      return out.join("");
+      standbyNode = svgEl("circle", { cx: led.x.toFixed(1), cy: led.y.toFixed(1), r: "1.4", fill: "rgba(255,255,255,0.68)" });
+      return out;
     };
 
     const drawKidney = () => {
       const out = [];
       const cx = 0.25, cy = 0.16, sx = 0.32, sy = 0.21, zTop = -0.71, zBot = -0.78, ang = -0.14;
       const sh2d = liveKidneyLoop3D(cx, cy, sx * 1.07, sy * 1.07, -0.994, ang).map(pt => proj(pt[0], pt[1], pt[2]));
-      out.push(`<path d="${liveSmoothClosedPath(sh2d, 0.22)}" fill="rgba(0,0,0,0.26)"/>`);
+      out.push(svgEl("path", { d: liveSmoothClosedPath(sh2d, 0.22), fill: "rgba(0,0,0,0.26)" }));
       const legs = [[-0.21, -0.02], [0.21, -0.04], [0.05, 0.11]].map(([dx, dy]) => {
         const pT = proj(cx + dx, cy + dy, zBot + 0.01), pB = proj(cx + dx, cy + dy, -0.99);
         return { pT, pB, d: pB.d, w: 5.1 * pB.scale };
       }).sort((a, b) => b.d - a.d);
       legs.forEach(lg => {
-        out.push(`<path d="M ${(lg.pT.x - lg.w).toFixed(1)} ${lg.pT.y.toFixed(1)} L ${(lg.pT.x + lg.w).toFixed(1)} ${lg.pT.y.toFixed(1)} L ${(lg.pB.x + lg.w).toFixed(1)} ${lg.pB.y.toFixed(1)} Q ${lg.pB.x.toFixed(1)} ${(lg.pB.y + 2.6).toFixed(1)}, ${(lg.pB.x - lg.w).toFixed(1)} ${lg.pB.y.toFixed(1)} Z" fill="#9a7753" stroke="rgba(0,0,0,0.22)" stroke-width="0.5"/>`);
-        out.push(`<line x1="${(lg.pT.x - lg.w * 0.35).toFixed(1)}" y1="${lg.pT.y.toFixed(1)}" x2="${(lg.pB.x - lg.w * 0.35).toFixed(1)}" y2="${lg.pB.y.toFixed(1)}" stroke="rgba(255,244,224,0.34)" stroke-width="1.6" stroke-linecap="round"/>`);
+        out.push(svgEl("path", {
+          d: `M ${(lg.pT.x - lg.w).toFixed(1)} ${lg.pT.y.toFixed(1)} L ${(lg.pT.x + lg.w).toFixed(1)} ${lg.pT.y.toFixed(1)} L ${(lg.pB.x + lg.w).toFixed(1)} ${lg.pB.y.toFixed(1)} Q ${lg.pB.x.toFixed(1)} ${(lg.pB.y + 2.6).toFixed(1)}, ${(lg.pB.x - lg.w).toFixed(1)} ${lg.pB.y.toFixed(1)} Z`,
+          fill: "#9a7753", stroke: "rgba(0,0,0,0.22)", "stroke-width": "0.5",
+        }));
+        out.push(svgEl("line", { x1: (lg.pT.x - lg.w * 0.35).toFixed(1), y1: lg.pT.y.toFixed(1), x2: (lg.pB.x - lg.w * 0.35).toFixed(1), y2: lg.pB.y.toFixed(1), stroke: "rgba(255,244,224,0.34)", "stroke-width": "1.6", "stroke-linecap": "round" }));
       });
       const bot2d = liveKidneyLoop3D(cx, cy, sx, sy, zBot, ang).map(pt => proj(pt[0], pt[1], pt[2]));
       const top2d = liveKidneyLoop3D(cx, cy, sx, sy, zTop, ang).map(pt => proj(pt[0], pt[1], pt[2]));
       const hi2d = liveKidneyLoop3D(cx, cy + 0.02, sx * 0.68, sy * 0.54, zTop + 0.005, ang).map(pt => proj(pt[0], pt[1], pt[2]));
-      out.push(`<path d="${liveSmoothClosedPath(bot2d, 0.22)}" fill="#8f6e4b" stroke="rgba(0,0,0,0.24)" stroke-width="0.7"/>`);
-      out.push(`<path id="lv-tbl-top" d="${liveSmoothClosedPath(top2d, 0.22)}" fill="#b8956c" stroke="rgba(255,248,232,0.42)" stroke-width="0.9"/>`);
-      out.push(`<path id="lv-tbl-hi" d="${liveSmoothClosedPath(hi2d, 0.22)}" fill="#ffffff" opacity="0"/>`);
-      return out.join("");
+      out.push(svgEl("path", { d: liveSmoothClosedPath(bot2d, 0.22), fill: "#8f6e4b", stroke: "rgba(0,0,0,0.24)", "stroke-width": "0.7" }));
+      out.push(svgEl("path", { id: "lv-tbl-top", d: liveSmoothClosedPath(top2d, 0.22), fill: "#b8956c", stroke: "rgba(255,248,232,0.42)", "stroke-width": "0.9" }));
+      out.push(svgEl("path", { id: "lv-tbl-hi", d: liveSmoothClosedPath(hi2d, 0.22), fill: "#ffffff", opacity: "0" }));
+      return out;
     };
 
     const drawSofa = () => {
@@ -930,132 +1046,156 @@ function buildLiveStaticView(viewName) {
       const seatCols = { top: "url(#live-sofa-top)", front: "#bdb6aa", back: "#a0998e", side: "#ada69b", stroke: "rgba(255,252,246,0.24)" };
       const armCols  = { top: "url(#live-pillow)", front: "#c0b9ad", back: "#a0998e", side: "#b1aaa0", stroke: "rgba(255,252,246,0.25)" };
       const pilHi = "rgba(255,253,248,0.27)";
-      out.push(`<polygon points="${livePolyStr(proj, [[-0.96, 0.18, -0.995], [-0.10, 0.18, -0.995], [-0.10, -0.32, -0.995], [0.74, -0.32, -0.995], [0.74, -0.94, -0.995], [-0.96, -0.94, -0.995]])}" fill="rgba(0,0,0,0.24)"/>`);
-      const leftArm = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, -0.96, -0.82, -0.91, -0.18, zFloor, zArm - 0.02, armCols, "y", 0.04, "all"); return t.join(""); };
-      const chaise = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, -0.84, -0.12, -0.86, 0.14, zFloor, zBase, baseCols, "x", 0.015, "all"); liveDrawPlushCushion(t, proj, camWorld, -0.84, -0.11, -0.86, 0.16, zBase - 0.03, zSeat, seatCols, "x", 0.045, "all"); return t.join(""); };
-      const rightSeat = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, -0.11, 0.56, -0.86, -0.36, zFloor, zBase, baseCols, "x", 0.015, "all"); liveDrawPlushCushion(t, proj, camWorld, -0.11, 0.56, -0.86, -0.34, zBase - 0.03, zSeat, seatCols, "x", 0.045, "all"); return t.join(""); };
-      const rightArm = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, 0.55, 0.72, -0.92, -0.32, zFloor, zArm, armCols, "y", 0.035, "all"); liveDrawBolster(t, proj, isThreeQ, 0.54, 0.70, -0.76, -0.37, zArm - 0.01, zArm + 0.13, "url(#live-pillow)", "#aea79b", pilHi); return t.join(""); };
+      out.push(svgEl("polygon", { points: livePolyStr(proj, [[-0.96, 0.18, -0.995], [-0.10, 0.18, -0.995], [-0.10, -0.32, -0.995], [0.74, -0.32, -0.995], [0.74, -0.94, -0.995], [-0.96, -0.94, -0.995]]), fill: "rgba(0,0,0,0.24)" }));
+      const leftArm = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, -0.96, -0.82, -0.91, -0.18, zFloor, zArm - 0.02, armCols, "y", 0.04, "all"); return t; };
+      const chaise = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, -0.84, -0.12, -0.86, 0.14, zFloor, zBase, baseCols, "x", 0.015, "all"); liveDrawPlushCushion(t, proj, camWorld, -0.84, -0.11, -0.86, 0.16, zBase - 0.03, zSeat, seatCols, "x", 0.045, "all"); return t; };
+      const rightSeat = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, -0.11, 0.56, -0.86, -0.36, zFloor, zBase, baseCols, "x", 0.015, "all"); liveDrawPlushCushion(t, proj, camWorld, -0.11, 0.56, -0.86, -0.34, zBase - 0.03, zSeat, seatCols, "x", 0.045, "all"); return t; };
+      const rightArm = () => { const t = []; liveDrawPlushCushion(t, proj, camWorld, 0.55, 0.72, -0.92, -0.32, zFloor, zArm, armCols, "y", 0.035, "all"); liveDrawBolster(t, proj, isThreeQ, 0.54, 0.70, -0.76, -0.37, zArm - 0.01, zArm + 0.13, "url(#live-pillow)", "#aea79b", pilHi); return t; };
       const rearSkirt = () => {
         const t = [], yBack = -0.93, zTopR = zArm - 0.05;
-        t.push(`<path d="${liveRoundedPolyPath([proj(-0.95, yBack, zTopR), proj(0.71, yBack, zTopR), proj(0.71, yBack, zFloor), proj(-0.95, yBack, zFloor)], 0.07)}" fill="${baseCols.back}" stroke="rgba(255,252,246,0.20)" stroke-width="0.65"/>`);
+        t.push(svgEl("path", { d: liveRoundedPolyPath([proj(-0.95, yBack, zTopR), proj(0.71, yBack, zTopR), proj(0.71, yBack, zFloor), proj(-0.95, yBack, zFloor)], 0.07), fill: baseCols.back, stroke: "rgba(255,252,246,0.20)", "stroke-width": "0.65" }));
         for (let i = 1; i < 20; i++) {
           const rx = -0.95 + 1.66 * (i / 20), pA = proj(rx, yBack, zTopR - 0.015), pB = proj(rx, yBack, zFloor + 0.015);
-          t.push(`<line x1="${pA.x.toFixed(1)}" y1="${pA.y.toFixed(1)}" x2="${pB.x.toFixed(1)}" y2="${pB.y.toFixed(1)}" stroke="rgba(36,30,22,0.18)" stroke-width="0.95" stroke-linecap="round"/>`);
-          t.push(`<line x1="${(pA.x + 0.9).toFixed(1)}" y1="${pA.y.toFixed(1)}" x2="${(pB.x + 0.9).toFixed(1)}" y2="${pB.y.toFixed(1)}" stroke="rgba(255,253,248,0.16)" stroke-width="0.75" stroke-linecap="round"/>`);
+          t.push(svgEl("line", { x1: pA.x.toFixed(1), y1: pA.y.toFixed(1), x2: pB.x.toFixed(1), y2: pB.y.toFixed(1), stroke: "rgba(36,30,22,0.18)", "stroke-width": "0.95", "stroke-linecap": "round" }));
+          t.push(svgEl("line", { x1: (pA.x + 0.9).toFixed(1), y1: pA.y.toFixed(1), x2: (pB.x + 0.9).toFixed(1), y2: pB.y.toFixed(1), stroke: "rgba(255,253,248,0.16)", "stroke-width": "0.75", "stroke-linecap": "round" }));
         }
-        return t.join("");
+        return t;
       };
-      const backChaise = () => { const t = []; liveDrawBackPillow(t, proj, isThreeQ, -0.84, -0.11, -0.92, -0.67, zSeat - 0.03, -0.35, "url(#live-pillow)", "url(#live-pillow-back)", pilHi); return t.join(""); };
-      const backRight = () => { const t = []; liveDrawBackPillow(t, proj, isThreeQ, -0.10, 0.56, -0.92, -0.67, zSeat - 0.03, -0.35, "url(#live-pillow)", "url(#live-pillow-back)", pilHi); return t.join(""); };
-      const accent = () => { const t = []; liveDrawBackPillow(t, proj, true, -0.30, -0.08, -0.70, -0.53, zSeat - 0.01, -0.40, "url(#live-pillow)", "url(#live-pillow-back)", pilHi); return t.join(""); };
+      const backChaise = () => { const t = []; liveDrawBackPillow(t, proj, isThreeQ, -0.84, -0.11, -0.92, -0.67, zSeat - 0.03, -0.35, "url(#live-pillow)", "url(#live-pillow-back)", pilHi); return t; };
+      const backRight = () => { const t = []; liveDrawBackPillow(t, proj, isThreeQ, -0.10, 0.56, -0.92, -0.67, zSeat - 0.03, -0.35, "url(#live-pillow)", "url(#live-pillow-back)", pilHi); return t; };
+      const accent = () => { const t = []; liveDrawBackPillow(t, proj, true, -0.30, -0.08, -0.70, -0.53, zSeat - 0.01, -0.40, "url(#live-pillow)", "url(#live-pillow-back)", pilHi); return t; };
       if (isThreeQ) {
-        out.push(leftArm(), chaise(), backChaise(), rightSeat(), accent(), backRight(), rightArm());
+        out.push(...leftArm(), ...chaise(), ...backChaise(), ...rightSeat(), ...accent(), ...backRight(), ...rightArm());
       } else {
-        out.push(chaise(), leftArm(), rightSeat(), rightArm(), rearSkirt(), backChaise(), backRight());
+        out.push(...chaise(), ...leftArm(), ...rightSeat(), ...rightArm(), ...rearSkirt(), ...backChaise(), ...backRight());
       }
-      return out.join("");
+      return out;
     };
 
     const items = isThreeQ
-      ? [{ d: proj(-0.20, -0.46, -0.72).d, h: drawSofa() }, { d: proj(0.25, 0.16, -0.72).d, h: drawKidney() }, { d: proj(0.0, 0.85, -0.55).d, h: drawTvUnit() }]
-      : [{ d: 3, h: drawTvUnit() }, { d: 2, h: drawKidney() }, { d: 1, h: drawSofa() }];
+      ? [{ d: proj(-0.20, -0.46, -0.72).d, n: drawSofa() }, { d: proj(0.25, 0.16, -0.72).d, n: drawKidney() }, { d: proj(0.0, 0.85, -0.55).d, n: drawTvUnit() }]
+      : [{ d: 3, n: drawTvUnit() }, { d: 2, n: drawKidney() }, { d: 1, n: drawSofa() }];
     items.sort((a, b) => b.d - a.d);
-    items.forEach(it => furn.push(it.h));
+    items.forEach(it => furn.push(...it.n));
 
     if (!isThreeQ) {
       const rx1 = 178 + (-0.02) * 134, rx2 = 178 + 0.50 * 134;
-      furn.push(`<g id="lv-rear-bar" style="display:none">` +
-        `<rect x="${(rx1 - 80).toFixed(1)}" y="196" width="${(rx2 - rx1 + 96).toFixed(1)}" height="20" rx="10" fill="rgba(13,16,24,0.74)" stroke="rgba(255,255,255,0.16)" stroke-width="0.8"/>` +
-        `<text x="${(rx1 - 14).toFixed(1)}" y="209" text-anchor="end" font-size="8" fill="rgba(255,255,255,0.68)">${rearLbl}</text>` +
-        `<line x1="${rx1.toFixed(1)}" y1="206" x2="${rx2.toFixed(1)}" y2="206" stroke="rgba(255,255,255,0.30)" stroke-width="1.4" stroke-dasharray="3 2.5"/>` +
-        `</g>`);
+      furn.push(svgEl("g", { id: "lv-rear-bar", style: { display: "none" } },
+        svgEl("rect", { x: (rx1 - 80).toFixed(1), y: 196, width: (rx2 - rx1 + 96).toFixed(1), height: 20, rx: 10, fill: "rgba(13,16,24,0.74)", stroke: "rgba(255,255,255,0.16)", "stroke-width": "0.8" }),
+        svgEl("text", { x: (rx1 - 14).toFixed(1), y: 209, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.68)" }, rearLbl),
+        svgEl("line", { x1: rx1.toFixed(1), y1: 206, x2: rx2.toFixed(1), y2: 206, stroke: "rgba(255,255,255,0.30)", "stroke-width": "1.4", "stroke-dasharray": "3 2.5" }),
+      ));
     }
   } else if (viewName === "front") {
     const px = x => 176 + LIVE_CLAMP(x, -1.15, 1.2) * 136;
     const py = z => 112 - LIVE_CLAMP(z, -1.0, 1.0) * 86;
-    room.push(`<rect x="16" y="14" width="344" height="176" fill="url(#live-front-wall)"/>`);
-    room.push(`<line x1="16" y1="14" x2="16" y2="190" stroke="rgba(255,255,255,0.24)" stroke-width="1.2"/>`);
-    room.push(`<line x1="16" y1="14" x2="360" y2="14" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>`);
-    room.push(`<rect x="16" y="190" width="344" height="20" fill="#3a4355"/>`);
-    room.push(`<rect x="17" y="28" width="11" height="162" fill="#737e96" opacity="0.88"/>`);
-    room.push(`<rect x="16" y="182" width="344" height="8" fill="rgba(255,255,255,0.12)"/>`);
-    room.push(`<line x1="304" y1="18" x2="304" y2="188" stroke="rgba(255,255,255,0.16)" stroke-width="1" stroke-dasharray="4 4"/>`);
-    room.push(`<text x="349" y="104" text-anchor="end" font-size="8" fill="rgba(255,255,255,0.56)">${openLine1}</text>`);
-    room.push(`<text x="349" y="114" text-anchor="end" font-size="8" fill="rgba(255,255,255,0.56)">${openLine2}</text>`);
+    room.push(
+      svgEl("rect", { x: 16, y: 14, width: 344, height: 176, fill: "url(#live-front-wall)" }),
+      svgEl("line", { x1: 16, y1: 14, x2: 16, y2: 190, stroke: "rgba(255,255,255,0.24)", "stroke-width": "1.2" }),
+      svgEl("line", { x1: 16, y1: 14, x2: 360, y2: 14, stroke: "rgba(255,255,255,0.16)", "stroke-width": "1" }),
+      svgEl("rect", { x: 16, y: 190, width: 344, height: 20, fill: "#3a4355" }),
+      svgEl("rect", { x: 17, y: 28, width: 11, height: 162, fill: "#737e96", opacity: "0.88" }),
+      svgEl("rect", { x: 16, y: 182, width: 344, height: 8, fill: "rgba(255,255,255,0.12)" }),
+      svgEl("line", { x1: 304, y1: 18, x2: 304, y2: 188, stroke: "rgba(255,255,255,0.16)", "stroke-width": "1", "stroke-dasharray": "4 4" }),
+      svgEl("text", { x: 349, y: 104, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.56)" }, openLine1),
+      svgEl("text", { x: 349, y: 114, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.56)" }, openLine2),
+    );
 
     const fx1 = px(0.06), fx2 = px(0.56), fy = py(0.68);
-    furn.push(`<circle cx="${((fx1 + fx2) / 2).toFixed(1)}" cy="${fy.toFixed(1)}" r="4.2" fill="#121620" stroke="rgba(255,255,255,0.28)"/>`);
-    furn.push(`<line x1="${fx1.toFixed(1)}" y1="${fy.toFixed(1)}" x2="${fx2.toFixed(1)}" y2="${fy.toFixed(1)}" stroke="#141822" stroke-width="3" stroke-linecap="round"/>`);
+    furn.push(
+      svgEl("circle", { cx: ((fx1 + fx2) / 2).toFixed(1), cy: fy.toFixed(1), r: "4.2", fill: "#121620", stroke: "rgba(255,255,255,0.28)" }),
+      svgEl("line", { x1: fx1.toFixed(1), y1: fy.toFixed(1), x2: fx2.toFixed(1), y2: fy.toFixed(1), stroke: "#141822", "stroke-width": "3", "stroke-linecap": "round" }),
+    );
     [0.06, 0.23, 0.39, 0.56].forEach((sx, si) => {
       const x = px(sx);
-      furn.push(`<rect x="${(x - 2.4).toFixed(1)}" y="${(fy - 3.2).toFixed(1)}" width="4.8" height="6.2" rx="1.4" fill="#c69f72"/>`);
-      if (si === 1 || si === 2) furn.push(`<circle cx="${x.toFixed(1)}" cy="${(fy - 4.4).toFixed(1)}" r="2.6" fill="#9ea8bd" opacity="0.72"/>`);
+      furn.push(svgEl("rect", { x: (x - 2.4).toFixed(1), y: (fy - 3.2).toFixed(1), width: "4.8", height: "6.2", rx: "1.4", fill: "#c69f72" }));
+      if (si === 1 || si === 2) furn.push(svgEl("circle", { cx: x.toFixed(1), cy: (fy - 4.4).toFixed(1), r: "2.6", fill: "#9ea8bd", opacity: "0.72" }));
     });
 
     const cabX = 90, cabY = 154, cabW = 172, cabH = 30, tvX = 108, tvY = 74, tvW = 136, tvH = 76;
-    furn.push(`<rect x="${cabX}" y="${cabY}" width="${cabW}" height="${cabH}" rx="2.5" fill="#a48059" stroke="rgba(255,244,224,0.32)" stroke-width="0.8"/>`);
-    [cabX + 8, cabX + cabW - 11].forEach(lx => furn.push(`<rect x="${lx}" y="${cabY + cabH}" width="3.5" height="6" rx="1" fill="#8b6b49"/>`));
+    furn.push(svgEl("rect", { x: cabX, y: cabY, width: cabW, height: cabH, rx: "2.5", fill: "#a48059", stroke: "rgba(255,244,224,0.32)", "stroke-width": "0.8" }));
+    [cabX + 8, cabX + cabW - 11].forEach(lx => furn.push(svgEl("rect", { x: lx, y: cabY + cabH, width: "3.5", height: 6, rx: 1, fill: "#8b6b49" })));
     [[cabX + 4, cabX + 54], [cabX + cabW - 54, cabX + cabW - 4]].forEach(([a, b]) => {
-      furn.push(`<rect x="${a}" y="${cabY + 3}" width="${b - a}" height="${cabH - 6}" fill="#8e6d4a"/>`);
-      for (let sx = a + 4; sx < b; sx += 4.5) furn.push(`<line x1="${sx}" y1="${cabY + 3}" x2="${sx}" y2="${cabY + cabH - 3}" stroke="rgba(28,18,9,0.46)" stroke-width="1"/>`);
+      furn.push(svgEl("rect", { x: a, y: cabY + 3, width: b - a, height: cabH - 6, fill: "#8e6d4a" }));
+      for (let sx = a + 4; sx < b; sx += 4.5) furn.push(svgEl("line", { x1: sx, y1: cabY + 3, x2: sx, y2: cabY + cabH - 3, stroke: "rgba(28,18,9,0.46)", "stroke-width": "1" }));
     });
-    furn.push(`<rect x="${cabX + 58}" y="${cabY + 3}" width="${cabW - 116}" height="${cabH - 6}" fill="#28211b"/>`);
-    furn.push(`<line x1="${cabX + 58}" y1="${cabY + 15}" x2="${cabX + cabW - 58}" y2="${cabY + 15}" stroke="#aa845c" stroke-width="1.8"/>`);
-    furn.push(`<rect x="${cabX + 74}" y="${cabY + 9}" width="26" height="5" rx="1" fill="#0e1118"/>`);
-    furn.push(`<rect x="${cabX + 66}" y="${cabY + 20}" width="38" height="4.5" rx="1" fill="#cca06e" opacity="0.92"/>`);
-    furn.push(`<line x1="${tvX + 26}" y1="${tvY + tvH}" x2="${tvX + 22}" y2="${cabY}" stroke="#2f374a" stroke-width="2.2"/>`);
-    furn.push(`<line x1="${tvX + tvW - 26}" y1="${tvY + tvH}" x2="${tvX + tvW - 22}" y2="${cabY}" stroke="#2f374a" stroke-width="2.2"/>`);
-    furn.push(`<rect x="${tvX}" y="${tvY}" width="${tvW}" height="${tvH}" rx="4" fill="url(#live-oled)" stroke="rgba(255,255,255,0.40)" stroke-width="1.2"/>`);
-    standby = `<circle cx="${tvX + tvW / 2}" cy="${tvY + tvH - 4}" r="1.4" fill="rgba(255,255,255,0.68)"/>`;
-    furn.push(`<g id="lv-rear-bar" style="display:none">` +
-      `<text x="${(px(-0.02) - 13).toFixed(1)}" y="203" text-anchor="end" font-size="8" fill="rgba(255,255,255,0.66)">${rearLbl}</text>` +
-      `<line x1="${px(-0.02).toFixed(1)}" y1="200" x2="${px(0.50).toFixed(1)}" y2="200" stroke="rgba(255,255,255,0.32)" stroke-width="1.3" stroke-dasharray="3 2"/>` +
-      `</g>`);
+    furn.push(
+      svgEl("rect", { x: cabX + 58, y: cabY + 3, width: cabW - 116, height: cabH - 6, fill: "#28211b" }),
+      svgEl("line", { x1: cabX + 58, y1: cabY + 15, x2: cabX + cabW - 58, y2: cabY + 15, stroke: "#aa845c", "stroke-width": "1.8" }),
+      svgEl("rect", { x: cabX + 74, y: cabY + 9, width: 26, height: 5, rx: 1, fill: "#0e1118" }),
+      svgEl("rect", { x: cabX + 66, y: cabY + 20, width: 38, height: "4.5", rx: 1, fill: "#cca06e", opacity: "0.92" }),
+      svgEl("line", { x1: tvX + 26, y1: tvY + tvH, x2: tvX + 22, y2: cabY, stroke: "#2f374a", "stroke-width": "2.2" }),
+      svgEl("line", { x1: tvX + tvW - 26, y1: tvY + tvH, x2: tvX + tvW - 22, y2: cabY, stroke: "#2f374a", "stroke-width": "2.2" }),
+      svgEl("rect", { x: tvX, y: tvY, width: tvW, height: tvH, rx: 4, fill: "url(#live-oled)", stroke: "rgba(255,255,255,0.40)", "stroke-width": "1.2" }),
+    );
+    standbyNode = svgEl("circle", { cx: tvX + tvW / 2, cy: tvY + tvH - 4, r: "1.4", fill: "rgba(255,255,255,0.68)" });
+    furn.push(svgEl("g", { id: "lv-rear-bar", style: { display: "none" } },
+      svgEl("text", { x: (px(-0.02) - 13).toFixed(1), y: 203, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.66)" }, rearLbl),
+      svgEl("line", { x1: px(-0.02).toFixed(1), y1: 200, x2: px(0.50).toFixed(1), y2: 200, stroke: "rgba(255,255,255,0.32)", "stroke-width": "1.3", "stroke-dasharray": "3 2" }),
+    ));
   } else {
     const px = x => 170 + LIVE_CLAMP(x, -1.0, 1.35) * 134;
     const py = y => 110 - LIVE_CLAMP(y, -1.0, 1.0) * 84;
-    room.push(`<rect x="34" y="18" width="318" height="184" fill="url(#live-top-floor)"/>`);
-    room.push(`<g stroke="rgba(255,255,255,0.115)" stroke-width="0.72">`);
+    room.push(svgEl("rect", { x: 34, y: 18, width: 318, height: 184, fill: "url(#live-top-floor)" }));
+    const topTiles = [];
     for (let c = -220; c <= 560; c += 26) {
       const d1 = liveClipRectSeg(c, 18, c - 184, 202, 34, 352, 18, 202);
-      if (d1) room.push(`<line x1="${d1[0][0].toFixed(1)}" y1="${d1[0][1].toFixed(1)}" x2="${d1[1][0].toFixed(1)}" y2="${d1[1][1].toFixed(1)}"/>`);
+      if (d1) topTiles.push(svgEl("line", { x1: d1[0][0].toFixed(1), y1: d1[0][1].toFixed(1), x2: d1[1][0].toFixed(1), y2: d1[1][1].toFixed(1) }));
       const d2 = liveClipRectSeg(c, 18, c + 184, 202, 34, 352, 18, 202);
-      if (d2) room.push(`<line x1="${d2[0][0].toFixed(1)}" y1="${d2[0][1].toFixed(1)}" x2="${d2[1][0].toFixed(1)}" y2="${d2[1][1].toFixed(1)}"/>`);
+      if (d2) topTiles.push(svgEl("line", { x1: d2[0][0].toFixed(1), y1: d2[0][1].toFixed(1), x2: d2[1][0].toFixed(1), y2: d2[1][1].toFixed(1) }));
     }
-    room.push(`</g>`);
-    room.push(`<path d="M 352 18 L 34 18 L 34 202 L 352 202" fill="none" stroke="rgba(255,255,255,0.34)" stroke-width="1.6"/>`);
-    room.push(`<line x1="304" y1="22" x2="304" y2="198" stroke="rgba(255,255,255,0.22)" stroke-width="1" stroke-dasharray="4 4"/>`);
-    room.push(`<text x="328" y="106" text-anchor="middle" font-size="8" fill="rgba(255,255,255,0.60)">${openLine1}</text>`);
-    room.push(`<text x="328" y="117" text-anchor="middle" font-size="8" fill="rgba(255,255,255,0.60)">${openLine2}</text>`);
-    room.push(`<rect x="31" y="${py(0.88).toFixed(1)}" width="6" height="${(py(0.42) - py(0.88)).toFixed(1)}" rx="2" fill="#8996b3" stroke="rgba(255,255,255,0.55)" stroke-width="0.7"/>`);
-    room.push(`<rect x="31" y="${py(0.36).toFixed(1)}" width="6" height="${(py(-0.76) - py(0.36)).toFixed(1)}" rx="2" fill="#8996b3" stroke="rgba(255,255,255,0.55)" stroke-width="0.7"/>`);
+    room.push(
+      svgEl("g", { stroke: "rgba(255,255,255,0.115)", "stroke-width": "0.72" }, topTiles),
+      svgEl("path", { d: "M 352 18 L 34 18 L 34 202 L 352 202", fill: "none", stroke: "rgba(255,255,255,0.34)", "stroke-width": "1.6" }),
+      svgEl("line", { x1: 304, y1: 22, x2: 304, y2: 198, stroke: "rgba(255,255,255,0.22)", "stroke-width": "1", "stroke-dasharray": "4 4" }),
+      svgEl("text", { x: 328, y: 106, "text-anchor": "middle", "font-size": "8", fill: "rgba(255,255,255,0.60)" }, openLine1),
+      svgEl("text", { x: 328, y: 117, "text-anchor": "middle", "font-size": "8", fill: "rgba(255,255,255,0.60)" }, openLine2),
+      svgEl("rect", { x: 31, y: py(0.88).toFixed(1), width: 6, height: (py(0.42) - py(0.88)).toFixed(1), rx: 2, fill: "#8996b3", stroke: "rgba(255,255,255,0.55)", "stroke-width": "0.7" }),
+      svgEl("rect", { x: 31, y: py(0.36).toFixed(1), width: 6, height: (py(-0.76) - py(0.36)).toFixed(1), rx: 2, fill: "#8996b3", stroke: "rgba(255,255,255,0.55)", "stroke-width": "0.7" }),
+    );
 
-    furn.push(`<rect x="${px(-0.60).toFixed(1)}" y="24" width="${(px(0.60) - px(-0.60)).toFixed(1)}" height="18" rx="3" fill="#ad875e" stroke="rgba(255,244,224,0.36)" stroke-width="0.8"/>`);
-    furn.push(`<rect x="${px(-0.47).toFixed(1)}" y="28" width="${(px(0.47) - px(-0.47)).toFixed(1)}" height="5.5" rx="2.5" fill="#10141e" stroke="rgba(255,255,255,0.48)" stroke-width="1"/>`);
-    furn.push(`<line x1="${px(0.06).toFixed(1)}" y1="22" x2="${px(0.56).toFixed(1)}" y2="22" stroke="#121620" stroke-width="3.2" stroke-linecap="round"/>`);
-    furn.push(`<line x1="${px(-0.02).toFixed(1)}" y1="197" x2="${px(0.50).toFixed(1)}" y2="197" stroke="#121620" stroke-width="3.2" stroke-linecap="round"/>`);
     const tbl2d = liveKidneyLoop3D(0.25, 0.16, 0.32, 0.21, 0, -0.14).map(pt => ({ x: px(pt[0]), y: py(pt[1]) }));
-    furn.push(`<path id="lv-tbl-top" d="${liveSmoothClosedPath(tbl2d, 0.22)}" fill="#b8956c" stroke="rgba(255,248,232,0.42)" stroke-width="0.9"/>`);
+    furn.push(
+      svgEl("rect", { x: px(-0.60).toFixed(1), y: 24, width: (px(0.60) - px(-0.60)).toFixed(1), height: 18, rx: 3, fill: "#ad875e", stroke: "rgba(255,244,224,0.36)", "stroke-width": "0.8" }),
+      svgEl("rect", { x: px(-0.47).toFixed(1), y: 28, width: (px(0.47) - px(-0.47)).toFixed(1), height: "5.5", rx: "2.5", fill: "#10141e", stroke: "rgba(255,255,255,0.48)", "stroke-width": "1" }),
+      svgEl("line", { x1: px(0.06).toFixed(1), y1: 22, x2: px(0.56).toFixed(1), y2: 22, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      svgEl("line", { x1: px(-0.02).toFixed(1), y1: 197, x2: px(0.50).toFixed(1), y2: 197, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      svgEl("path", { id: "lv-tbl-top", d: liveSmoothClosedPath(tbl2d, 0.22), fill: "#b8956c", stroke: "rgba(255,248,232,0.42)", "stroke-width": "0.9" }),
+    );
     const drawTopCushion = (x1, x2, y1, y2, fill) => {
       const rx = px(x1), ry = py(y2), rw = px(x2) - px(x1), rh = py(y1) - py(y2);
-      furn.push(`<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="8.5" fill="${fill}" stroke="rgba(255,252,246,0.36)" stroke-width="0.85"/>`);
-      furn.push(`<g stroke="rgba(36,30,22,0.17)" stroke-width="0.85">`);
-      for (let gx = rx + 6; gx < rx + rw - 4; gx += 6.5) furn.push(`<line x1="${gx.toFixed(1)}" y1="${(ry + 3).toFixed(1)}" x2="${gx.toFixed(1)}" y2="${(ry + rh - 3).toFixed(1)}"/>`);
-      furn.push(`</g>`);
+      furn.push(svgEl("rect", { x: rx.toFixed(1), y: ry.toFixed(1), width: rw.toFixed(1), height: rh.toFixed(1), rx: "8.5", fill, stroke: "rgba(255,252,246,0.36)", "stroke-width": "0.85" }));
+      const ribs = [];
+      for (let gx = rx + 6; gx < rx + rw - 4; gx += 6.5) {
+        ribs.push(svgEl("line", { x1: gx.toFixed(1), y1: (ry + 3).toFixed(1), x2: gx.toFixed(1), y2: (ry + rh - 3).toFixed(1) }));
+      }
+      furn.push(svgEl("g", { stroke: "rgba(36,30,22,0.17)", "stroke-width": "0.85" }, ribs));
     };
     drawTopCushion(-0.84, -0.11, -0.82, 0.16, "#cbc4b8");
     drawTopCushion(-0.11, 0.57, -0.82, -0.34, "#c7c0b4");
-    furn.push(`<rect x="${px(-0.96).toFixed(1)}" y="${py(-0.18).toFixed(1)}" width="${(px(-0.82) - px(-0.96)).toFixed(1)}" height="${(py(-0.92) - py(-0.18)).toFixed(1)}" rx="7" fill="#bcb5a9" stroke="rgba(255,252,246,0.32)" stroke-width="0.8"/>`);
-    furn.push(`<rect x="${px(0.55).toFixed(1)}" y="${py(-0.32).toFixed(1)}" width="${(px(0.72) - px(0.55)).toFixed(1)}" height="${(py(-0.94) - py(-0.32)).toFixed(1)}" rx="7.5" fill="#bcb5a9" stroke="rgba(255,252,246,0.32)" stroke-width="0.8"/>`);
-    furn.push(`<rect x="${px(0.57).toFixed(1)}" y="${py(-0.38).toFixed(1)}" width="${(px(0.69) - px(0.57)).toFixed(1)}" height="${(py(-0.74) - py(-0.38)).toFixed(1)}" rx="6" fill="#d2cbc0" stroke="rgba(255,252,246,0.36)" stroke-width="0.7"/>`);
+    furn.push(
+      svgEl("rect", { x: px(-0.96).toFixed(1), y: py(-0.18).toFixed(1), width: (px(-0.82) - px(-0.96)).toFixed(1), height: (py(-0.92) - py(-0.18)).toFixed(1), rx: 7, fill: "#bcb5a9", stroke: "rgba(255,252,246,0.32)", "stroke-width": "0.8" }),
+      svgEl("rect", { x: px(0.55).toFixed(1), y: py(-0.32).toFixed(1), width: (px(0.72) - px(0.55)).toFixed(1), height: (py(-0.94) - py(-0.32)).toFixed(1), rx: "7.5", fill: "#bcb5a9", stroke: "rgba(255,252,246,0.32)", "stroke-width": "0.8" }),
+      svgEl("rect", { x: px(0.57).toFixed(1), y: py(-0.38).toFixed(1), width: (px(0.69) - px(0.57)).toFixed(1), height: (py(-0.74) - py(-0.38)).toFixed(1), rx: 6, fill: "#d2cbc0", stroke: "rgba(255,252,246,0.36)", "stroke-width": "0.7" }),
+    );
     [[-0.85, -0.11], [-0.10, 0.57]].forEach(([a, b]) => {
-      furn.push(`<rect x="${px(a).toFixed(1)}" y="${py(-0.72).toFixed(1)}" width="${(px(b) - px(a)).toFixed(1)}" height="${(py(-0.95) - py(-0.72)).toFixed(1)}" rx="8" fill="#b4ada1" stroke="rgba(255,252,246,0.34)" stroke-width="0.8"/>`);
+      furn.push(svgEl("rect", { x: px(a).toFixed(1), y: py(-0.72).toFixed(1), width: (px(b) - px(a)).toFixed(1), height: (py(-0.95) - py(-0.72)).toFixed(1), rx: 8, fill: "#b4ada1", stroke: "rgba(255,252,246,0.34)", "stroke-width": "0.8" }));
     });
-    furn.push(`<text x="19" y="110" font-size="8" fill="rgba(255,255,255,0.60)" transform="rotate(-90 19 110)" text-anchor="middle">${T("Fenêtres", "Windows")}</text>`);
-    furn.push(`<text x="${px(0.23).toFixed(1)}" y="${py(-0.55).toFixed(1)}" text-anchor="middle" font-size="8" fill="rgba(24,20,15,0.72)" font-weight="600">${T("Canapé", "Sofa")}</text>`);
+    furn.push(
+      svgEl("text", { x: 19, y: 110, "font-size": "8", fill: "rgba(255,255,255,0.60)", transform: "rotate(-90 19 110)", "text-anchor": "middle" }, T("Fenêtres", "Windows")),
+      svgEl("text", { x: px(0.23).toFixed(1), y: py(-0.55).toFixed(1), "text-anchor": "middle", "font-size": "8", fill: "rgba(24,20,15,0.72)", "font-weight": "600" }, T("Canapé", "Sofa")),
+    );
   }
 
-  return `${defs}<g id="lv-room" aria-hidden="true">${room.join("")}</g><g id="lv-wash" aria-hidden="true"></g><g id="lv-furn" aria-hidden="true">${furn.join("")}</g><g id="lv-standby" aria-hidden="true">${standby}</g><g id="lv-lamps"></g>`;
+  return [
+    defsStatic,
+    defsStrips,
+    svgEl("g", { id: "lv-room", "aria-hidden": "true" }, room),
+    svgEl("g", { id: "lv-wash", "aria-hidden": "true" }),
+    svgEl("g", { id: "lv-furn", "aria-hidden": "true" }, furn),
+    svgEl("g", { id: "lv-standby", "aria-hidden": "true" }, standbyNode),
+    svgEl("g", { id: "lv-lamps" }),
+  ];
 }
 
 function renderLiveVisualizer(resp) {
@@ -1067,7 +1207,7 @@ function renderLiveVisualizer(resp) {
 
   // Layer 1: build the static room + furniture DOM ONCE per view switch (zero teardown during 450 ms ticks!)
   if (liveCache.svg !== svg || liveCache.view !== liveView) {
-    svg.innerHTML = buildLiveStaticView(liveView);
+    svg.replaceChildren(...buildLiveStaticView(liveView));
     liveCache.svg = svg;
     liveCache.view = liveView;
     liveCache.pillKey = null;
@@ -1148,14 +1288,14 @@ function renderLiveVisualizer(resp) {
 
   // Layer 2a: mutate fixed-ID gradient stops & tinted fills in place (zero static DOM rebuild!)
   const setGradStops = (id, cols) => {
-    const el = svg.querySelector(`#${id}`);
-    if (!el) return;
-    const stops = el.children;
+    const node = svg.querySelector(`#${id}`);
+    if (!node) return;
+    const stops = node.children;
     for (let i = 0; i < cols.length && i < stops.length; i++) stops[i].setAttribute("stop-color", cols[i]);
   };
   const setDynStops = (id, list) => {
-    const el = svg.querySelector(`#${id}`);
-    if (el) el.innerHTML = LIVE_GRAD_STOPS(list);
+    const node = svg.querySelector(`#${id}`);
+    if (node) node.replaceChildren(...liveGradStopNodes(list));
   };
   setDynStops("live-g-top", top);
   setDynStops("live-g-bot", bot);
@@ -1190,11 +1330,32 @@ function renderLiveVisualizer(resp) {
   const rearBarEl = svg.querySelector("#lv-rear-bar");
   if (rearBarEl) rearBarEl.style.display = hasRearAnchored ? "" : "none";
 
-  // Layer 2b: rebuild ONLY lightweight dynamic washes + lamps (~15-30 nodes!)
-  const washParts = [];
-  const lampParts = [];
+  // Layer 2b: rebuild ONLY lightweight dynamic washes + lamps (~15-35 SVG nodes!)
+  const washNodes = [];
+  const lampNodes = [];
   const stripDefs = [];
   let hasDepthLight = false;
+
+  const makeStripNode = (g, polyPts, fx, fy, lx, ly, hasRoundJoin) => {
+    const label = g.name;
+    const aria = `${T("Identifier", "Identify")} ${label}`;
+    const samePt = Math.abs(lx - fx) < 1 && Math.abs(ly - fy) < 1;
+    const solid = samePt ? rgbCss(LIVE_AVG_RGB(g.pts.map(pt => pt.rgb))) : null;
+    if (!samePt) {
+      stripDefs.push(svgEl("linearGradient", {
+        id: `live-strip-${g.gIdx}`, gradientUnits: "userSpaceOnUse",
+        x1: fx.toFixed(1), y1: fy.toFixed(1), x2: lx.toFixed(1), y2: ly.toFixed(1),
+      }, liveGradStopNodes(g.pts.map(pt => pt.rgb))));
+    }
+    const paint = g.isId ? "#ffffff" : ((!isActive || g.muted) ? "#5a6378" : (solid || `url(#live-strip-${g.gIdx})`));
+    const joinAttr = hasRoundJoin ? { "stroke-linejoin": "round" } : {};
+    return svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
+      isActive && !g.muted && svgEl("polyline", Object.assign({ points: polyPts, fill: "none", stroke: paint, "stroke-width": "7.5", "stroke-linecap": "round", opacity: hasRoundJoin ? "0.82" : "0.8", filter: "url(#live-blur-orb)" }, joinAttr)),
+      svgEl("polyline", Object.assign({ points: polyPts, fill: "none", stroke: paint, "stroke-width": "3.6", "stroke-linecap": "round" }, joinAttr, g.muted ? { "stroke-dasharray": "4 3", opacity: "0.72" } : null)),
+      svgEl("polyline", { points: polyPts, fill: "none", stroke: "rgba(0,0,0,0)", "stroke-width": "15" }),
+      svgEl("title", null, label),
+    );
+  };
 
   if (liveView === "iso" || liveView === "threeq") {
     const isThreeQ = liveView === "threeq";
@@ -1203,16 +1364,18 @@ function renderLiveVisualizer(resp) {
 
     if (hasEdges) {
       const tvL = -0.48, tvR = 0.48, tvT = 0.36, tvB = -0.36;
-      washParts.push(`<g filter="url(#live-blur-ambi)" opacity="0.94">`);
-      if (top.length) washParts.push(`<polygon points="${livePolyStr(proj, [[tvL - 0.14, 0.99, tvT + 0.20], [tvR + 0.14, 0.99, tvT + 0.20], [tvR + 0.06, 0.99, tvT - 0.04], [tvL - 0.06, 0.99, tvT - 0.04]])}" fill="url(#live-g-top)"/>`);
-      if (bot.length) washParts.push(`<polygon points="${livePolyStr(proj, [[tvL - 0.10, 0.99, tvB + 0.06], [tvR + 0.10, 0.99, tvB + 0.06], [tvR + 0.14, 0.99, tvB - 0.18], [tvL - 0.14, 0.99, tvB - 0.18]])}" fill="url(#live-g-bot)"/>`);
-      if (left.length) washParts.push(`<polygon points="${livePolyStr(proj, [[tvL - 0.20, 0.99, tvT + 0.08], [tvL + 0.04, 0.99, tvT + 0.04], [tvL + 0.04, 0.99, tvB - 0.04], [tvL - 0.20, 0.99, tvB - 0.08]])}" fill="url(#live-g-left)"/>`);
-      if (right.length) washParts.push(`<polygon points="${livePolyStr(proj, [[tvR - 0.04, 0.99, tvT + 0.04], [tvR + 0.20, 0.99, tvT + 0.08], [tvR + 0.20, 0.99, tvB - 0.08], [tvR - 0.04, 0.99, tvB - 0.04]])}" fill="url(#live-g-right)"/>`);
-      washParts.push(`</g>`);
-      washParts.push(`<g filter="url(#live-blur-floor)" opacity="0.34">`);
-      washParts.push(`<polygon points="${livePolyStr(proj, [[-0.58, 0.62, -0.99], [0.02, 0.62, -0.99], [0.02, -0.10, -0.99], [-0.42, -0.10, -0.99]])}" fill="${rgbCss(leftAvg)}"/>`);
-      washParts.push(`<polygon points="${livePolyStr(proj, [[-0.02, 0.62, -0.99], [0.58, 0.62, -0.99], [0.42, -0.10, -0.99], [-0.02, -0.10, -0.99]])}" fill="${rgbCss(rightAvg)}"/>`);
-      washParts.push(`</g>`);
+      const ambiGroup = [];
+      if (top.length) ambiGroup.push(svgEl("polygon", { points: livePolyStr(proj, [[tvL - 0.14, 0.99, tvT + 0.20], [tvR + 0.14, 0.99, tvT + 0.20], [tvR + 0.06, 0.99, tvT - 0.04], [tvL - 0.06, 0.99, tvT - 0.04]]), fill: "url(#live-g-top)" }));
+      if (bot.length) ambiGroup.push(svgEl("polygon", { points: livePolyStr(proj, [[tvL - 0.10, 0.99, tvB + 0.06], [tvR + 0.10, 0.99, tvB + 0.06], [tvR + 0.14, 0.99, tvB - 0.18], [tvL - 0.14, 0.99, tvB - 0.18]]), fill: "url(#live-g-bot)" }));
+      if (left.length) ambiGroup.push(svgEl("polygon", { points: livePolyStr(proj, [[tvL - 0.20, 0.99, tvT + 0.08], [tvL + 0.04, 0.99, tvT + 0.04], [tvL + 0.04, 0.99, tvB - 0.04], [tvL - 0.20, 0.99, tvB - 0.08]]), fill: "url(#live-g-left)" }));
+      if (right.length) ambiGroup.push(svgEl("polygon", { points: livePolyStr(proj, [[tvR - 0.04, 0.99, tvT + 0.04], [tvR + 0.20, 0.99, tvT + 0.08], [tvR + 0.20, 0.99, tvB - 0.08], [tvR - 0.04, 0.99, tvB - 0.04]]), fill: "url(#live-g-right)" }));
+      washNodes.push(
+        svgEl("g", { filter: "url(#live-blur-ambi)", opacity: "0.94" }, ambiGroup),
+        svgEl("g", { filter: "url(#live-blur-floor)", opacity: "0.34" },
+          svgEl("polygon", { points: livePolyStr(proj, [[-0.58, 0.62, -0.99], [0.02, 0.62, -0.99], [0.02, -0.10, -0.99], [-0.42, -0.10, -0.99]]), fill: rgbCss(leftAvg) }),
+          svgEl("polygon", { points: livePolyStr(proj, [[-0.02, 0.62, -0.99], [0.58, 0.62, -0.99], [0.42, -0.10, -0.99], [-0.02, -0.10, -0.99]]), fill: rgbCss(rightAvg) }),
+        ),
+      );
     }
 
     const projected = groups.map(g => {
@@ -1228,48 +1391,43 @@ function renderLiveVisualizer(resp) {
     }).sort((a, b) => b.avgD - a.avgD);
 
     projected.forEach(g => {
-      const label = esc(g.name);
+      const label = g.name;
       const aria = `${T("Identifier", "Identify")} ${label}`;
       if (g.pts.length >= 2) {
         const polyPts = g.pts.map(pt => `${pt.p.x.toFixed(1)},${pt.p.y.toFixed(1)}`).join(" ");
         const f = g.pts[0].p, l = g.pts[g.pts.length - 1].p;
-        const samePt = Math.abs(l.x - f.x) < 1 && Math.abs(l.y - f.y) < 1;
-        const solid = samePt ? rgbCss(LIVE_AVG_RGB(g.pts.map(pt => pt.rgb))) : null;
-        if (!samePt) {
-          stripDefs.push(`<linearGradient id="live-strip-${g.gIdx}" gradientUnits="userSpaceOnUse" x1="${f.x.toFixed(1)}" y1="${f.y.toFixed(1)}" x2="${l.x.toFixed(1)}" y2="${l.y.toFixed(1)}">${LIVE_GRAD_STOPS(g.pts.map(pt => pt.rgb))}</linearGradient>`);
-        }
-        const paint = g.isId ? "#ffffff" : ((!isActive || g.muted) ? "#5a6378" : (solid || `url(#live-strip-${g.gIdx})`));
-        lampParts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
-          (isActive && !g.muted ? `<polyline points="${polyPts}" fill="none" stroke="${paint}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.82" filter="url(#live-blur-orb)"/>` : "") +
-          `<polyline points="${polyPts}" fill="none" stroke="${paint}" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"${g.muted ? ` stroke-dasharray="4 3" opacity="0.72"` : ""}/>` +
-          `<polyline points="${polyPts}" fill="none" stroke="rgba(0,0,0,0)" stroke-width="15"/>` +
-          `<title>${label}</title></g>`);
+        lampNodes.push(makeStripNode(g, polyPts, f.x, f.y, l.x, l.y, true));
       } else {
         const pt = g.pts[0], p = pt.p, fp = pt.fp;
         const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
         const orbR = (pt.anchored ? 5.6 : 7.0) * p.scale;
         if (isActive && !g.muted) {
           if (!isThreeQ && pt.wall === "rear" && pt.anchored) {
-            washParts.push(`<ellipse cx="${p.x.toFixed(1)}" cy="202" rx="34" ry="18" fill="${liveCol}" opacity="0.30" filter="url(#live-blur-lamp)"/>`);
+            washNodes.push(svgEl("ellipse", { cx: p.x.toFixed(1), cy: 202, rx: 34, ry: 18, fill: liveCol, opacity: "0.30", filter: "url(#live-blur-lamp)" }));
           } else {
-            washParts.push(`<ellipse cx="${p.x.toFixed(1)}" cy="${(p.y + 3).toFixed(1)}" rx="${(28 * p.scale).toFixed(1)}" ry="${(20 * p.scale).toFixed(1)}" fill="${liveCol}" opacity="0.38" filter="url(#live-blur-lamp)"/>`);
-            washParts.push(`<polygon points="${p.x.toFixed(1)},${p.y.toFixed(1)} ${(p.x - 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)} ${(p.x + 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)}" fill="${liveCol}" opacity="0.18" filter="url(#live-blur-lamp)"/>`);
+            washNodes.push(
+              svgEl("ellipse", { cx: p.x.toFixed(1), cy: (p.y + 3).toFixed(1), rx: (28 * p.scale).toFixed(1), ry: (20 * p.scale).toFixed(1), fill: liveCol, opacity: "0.38", filter: "url(#live-blur-lamp)" }),
+              svgEl("polygon", { points: `${p.x.toFixed(1)},${p.y.toFixed(1)} ${(p.x - 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)} ${(p.x + 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)}`, fill: liveCol, opacity: "0.18", filter: "url(#live-blur-lamp)" }),
+            );
           }
         }
         if (!pt.anchored) {
-          lampParts.push(`<line x1="${fp.x.toFixed(1)}" y1="${fp.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${p.y.toFixed(1)}" stroke="rgba(255,255,255,0.38)" stroke-width="1" stroke-dasharray="2.5 2"/>`);
-          lampParts.push(`<ellipse cx="${fp.x.toFixed(1)}" cy="${fp.y.toFixed(1)}" rx="6.5" ry="2.6" fill="${(!isActive || g.muted) ? "rgba(255,255,255,0.18)" : liveCol}" opacity="0.50"/>`);
-          lampParts.push(`<circle cx="${fp.x.toFixed(1)}" cy="${fp.y.toFixed(1)}" r="1.8" fill="rgba(255,255,255,0.62)"/>`);
+          lampNodes.push(
+            svgEl("line", { x1: fp.x.toFixed(1), y1: fp.y.toFixed(1), x2: p.x.toFixed(1), y2: p.y.toFixed(1), stroke: "rgba(255,255,255,0.38)", "stroke-width": "1", "stroke-dasharray": "2.5 2" }),
+            svgEl("ellipse", { cx: fp.x.toFixed(1), cy: fp.y.toFixed(1), rx: "6.5", ry: "2.6", fill: (!isActive || g.muted) ? "rgba(255,255,255,0.18)" : liveCol, opacity: "0.50" }),
+            svgEl("circle", { cx: fp.x.toFixed(1), cy: fp.y.toFixed(1), r: "1.8", fill: "rgba(255,255,255,0.62)" }),
+          );
         }
         const rearRing = (!isThreeQ && pt.wall === "rear" && pt.anchored);
-        lampParts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
-          (g.isId ? `<circle class="ring" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="9" fill="none" stroke="#fff" stroke-width="2.1"/>` : "") +
-          (isActive && !g.muted ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(12.5 * p.scale).toFixed(1)}" fill="${liveCol}" opacity="0.62" filter="url(#live-blur-orb)"/>` : "") +
-          (rearRing ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(orbR + 3.0).toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.40)" stroke-width="0.95" stroke-dasharray="2.5 2"/>` : "") +
-          `<circle class="orb-core" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${orbR.toFixed(1)}" fill="${fillCol}" stroke="${g.isId ? "#ffffff" : "rgba(255,255,255,0.82)"}" stroke-width="${g.isId ? 2 : 1.1}"/>` +
-          (isActive && !g.muted ? `<circle cx="${(p.x - 1.2).toFixed(1)}" cy="${(p.y - 1.2).toFixed(1)}" r="${(orbR * 0.36).toFixed(1)}" fill="#ffffff" opacity="0.72"/>` : "") +
-          (g.muted ? `<line x1="${(p.x - 4.2).toFixed(1)}" y1="${(p.y + 4.2).toFixed(1)}" x2="${(p.x + 4.2).toFixed(1)}" y2="${(p.y - 4.2).toFixed(1)}" stroke="rgba(255,255,255,0.88)" stroke-width="1.35" stroke-linecap="round"/>` : "") +
-          `<title>${label}</title></g>`);
+        lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
+          g.isId && svgEl("circle", { class: "ring", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 9, fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
+          isActive && !g.muted && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (12.5 * p.scale).toFixed(1), fill: liveCol, opacity: "0.62", filter: "url(#live-blur-orb)" }),
+          rearRing && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR + 3.0).toFixed(1), fill: "none", stroke: "rgba(255,255,255,0.40)", "stroke-width": "0.95", "stroke-dasharray": "2.5 2" }),
+          svgEl("circle", { class: "orb-core", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: orbR.toFixed(1), fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
+          isActive && !g.muted && svgEl("circle", { cx: (p.x - 1.2).toFixed(1), cy: (p.y - 1.2).toFixed(1), r: (orbR * 0.36).toFixed(1), fill: "#ffffff", opacity: "0.72" }),
+          g.muted && svgEl("line", { x1: (p.x - 4.2).toFixed(1), y1: (p.y + 4.2).toFixed(1), x2: (p.x + 4.2).toFixed(1), y2: (p.y - 4.2).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
+          svgEl("title", null, label),
+        ));
       }
     });
   } else if (liveView === "front") {
@@ -1277,97 +1435,86 @@ function renderLiveVisualizer(resp) {
     const py = z => 112 - LIVE_CLAMP(z, -1.0, 1.0) * 86;
     const tvX = 108, tvY = 74, tvW = 136, tvH = 76;
     if (hasEdges) {
-      washParts.push(`<g filter="url(#live-blur-ambi)" opacity="0.94">`);
-      if (top.length) washParts.push(`<rect x="${tvX - 6}" y="${tvY - 12}" width="${tvW + 12}" height="18" rx="8" fill="url(#live-g-top)"/>`);
-      if (bot.length) washParts.push(`<rect x="${tvX - 6}" y="${tvY + tvH - 6}" width="${tvW + 12}" height="16" rx="8" fill="url(#live-g-bot)"/>`);
-      if (left.length) washParts.push(`<rect x="${tvX - 12}" y="${tvY - 4}" width="18" height="${tvH + 8}" rx="8" fill="url(#live-g-left)"/>`);
-      if (right.length) washParts.push(`<rect x="${tvX + tvW - 6}" y="${tvY - 4}" width="18" height="${tvH + 8}" rx="8" fill="url(#live-g-right)"/>`);
-      washParts.push(`</g>`);
+      const ambiGroup = [];
+      if (top.length) ambiGroup.push(svgEl("rect", { x: tvX - 6, y: tvY - 12, width: tvW + 12, height: 18, rx: 8, fill: "url(#live-g-top)" }));
+      if (bot.length) ambiGroup.push(svgEl("rect", { x: tvX - 6, y: tvY + tvH - 6, width: tvW + 12, height: 16, rx: 8, fill: "url(#live-g-bot)" }));
+      if (left.length) ambiGroup.push(svgEl("rect", { x: tvX - 12, y: tvY - 4, width: 18, height: tvH + 8, rx: 8, fill: "url(#live-g-left)" }));
+      if (right.length) ambiGroup.push(svgEl("rect", { x: tvX + tvW - 6, y: tvY - 4, width: 18, height: tvH + 8, rx: 8, fill: "url(#live-g-right)" }));
+      washNodes.push(svgEl("g", { filter: "url(#live-blur-ambi)", opacity: "0.94" }, ambiGroup));
     }
     groups.forEach(g => {
-      const label = esc(g.name), aria = `${T("Identifier", "Identify")} ${label}`;
+      const label = g.name, aria = `${T("Identifier", "Identify")} ${label}`;
       if (g.pts.length >= 2) {
         const polyPts = g.pts.map(pt => `${px(pt.x).toFixed(1)},${py(pt.z).toFixed(1)}`).join(" ");
         const f = g.pts[0], l = g.pts[g.pts.length - 1];
-        const samePt = Math.abs(px(l.x) - px(f.x)) < 1 && Math.abs(py(l.z) - py(f.z)) < 1;
-        const solid = samePt ? rgbCss(LIVE_AVG_RGB(g.pts.map(pt => pt.rgb))) : null;
-        if (!samePt) stripDefs.push(`<linearGradient id="live-strip-${g.gIdx}" gradientUnits="userSpaceOnUse" x1="${px(f.x).toFixed(1)}" y1="${py(f.z).toFixed(1)}" x2="${px(l.x).toFixed(1)}" y2="${py(l.z).toFixed(1)}">${LIVE_GRAD_STOPS(g.pts.map(pt => pt.rgb))}</linearGradient>`);
-        const paint = g.isId ? "#fff" : ((!isActive || g.muted) ? "#5a6378" : (solid || `url(#live-strip-${g.gIdx})`));
-        lampParts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
-          (isActive && !g.muted ? `<polyline points="${polyPts}" fill="none" stroke="${paint}" stroke-width="7.5" stroke-linecap="round" opacity="0.8" filter="url(#live-blur-orb)"/>` : "") +
-          `<polyline points="${polyPts}" fill="none" stroke="${paint}" stroke-width="3.6" stroke-linecap="round"${g.muted ? ` stroke-dasharray="4 3" opacity="0.72"` : ""}/>` +
-          `<polyline points="${polyPts}" fill="none" stroke="rgba(0,0,0,0)" stroke-width="15"/>` +
-          `<title>${label}</title></g>`);
+        lampNodes.push(makeStripNode(g, polyPts, px(f.x), py(f.z), px(l.x), py(l.z), false));
       } else {
         const pt = g.pts[0], isRear = pt.wall === "rear" && pt.anchored;
         const cx = px(pt.x), cy = isRear ? 200 : py(pt.z);
         const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
         const isDepth = pt.y < 0.55;
         if (isDepth && !isRear) hasDepthLight = true;
-        if (isActive && !g.muted) washParts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="24" fill="${liveCol}" opacity="0.32" filter="url(#live-blur-lamp)"/>`);
-        lampParts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
-          (g.isId ? `<circle class="ring" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="none" stroke="#fff" stroke-width="2.1"/>` : "") +
-          (isActive && !g.muted ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="12.5" fill="${liveCol}" opacity="0.58" filter="url(#live-blur-orb)"/>` : "") +
-          (isDepth ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9.5" fill="none" stroke="rgba(255,255,255,0.44)" stroke-width="1" stroke-dasharray="2.5 2"/>` : "") +
-          `<circle class="orb-core" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6.2" fill="${fillCol}" stroke="${g.isId ? "#ffffff" : "rgba(255,255,255,0.82)"}" stroke-width="${g.isId ? 2 : 1.1}"/>` +
-          (g.muted ? `<line x1="${(cx - 4.2).toFixed(1)}" y1="${(cy + 4.2).toFixed(1)}" x2="${(cx + 4.2).toFixed(1)}" y2="${(cy - 4.2).toFixed(1)}" stroke="rgba(255,255,255,0.88)" stroke-width="1.35" stroke-linecap="round"/>` : "") +
-          `<title>${label}</title></g>`);
+        if (isActive && !g.muted) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 24, fill: liveCol, opacity: "0.32", filter: "url(#live-blur-lamp)" }));
+        lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
+          g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: 9, fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
+          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: "12.5", fill: liveCol, opacity: "0.58", filter: "url(#live-blur-orb)" }),
+          isDepth && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: "9.5", fill: "none", stroke: "rgba(255,255,255,0.44)", "stroke-width": "1", "stroke-dasharray": "2.5 2" }),
+          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: "6.2", fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
+          g.muted && svgEl("line", { x1: (cx - 4.2).toFixed(1), y1: (cy + 4.2).toFixed(1), x2: (cx + 4.2).toFixed(1), y2: (cy - 4.2).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
+          svgEl("title", null, label),
+        ));
       }
     });
   } else {
     const px = x => 170 + LIVE_CLAMP(x, -1.0, 1.35) * 134;
     const py = y => 110 - LIVE_CLAMP(y, -1.0, 1.0) * 84;
     if (hasEdges) {
-      washParts.push(`<g filter="url(#live-blur-ambi)" opacity="0.92">`);
-      if (top.length) washParts.push(`<rect x="${px(-0.52).toFixed(1)}" y="16" width="${(px(0.52) - px(-0.52)).toFixed(1)}" height="16" rx="8" fill="url(#live-g-top)"/>`);
-      if (left.length) washParts.push(`<circle cx="${px(-0.48).toFixed(1)}" cy="28" r="12" fill="${rgbCss(leftAvg)}"/>`);
-      if (right.length) washParts.push(`<circle cx="${px(0.48).toFixed(1)}" cy="28" r="12" fill="${rgbCss(rightAvg)}"/>`);
-      washParts.push(`</g>`);
+      const ambiGroup = [];
+      if (top.length) ambiGroup.push(svgEl("rect", { x: px(-0.52).toFixed(1), y: 16, width: (px(0.52) - px(-0.52)).toFixed(1), height: 16, rx: 8, fill: "url(#live-g-top)" }));
+      if (left.length) ambiGroup.push(svgEl("circle", { cx: px(-0.48).toFixed(1), cy: 28, r: 12, fill: rgbCss(leftAvg) }));
+      if (right.length) ambiGroup.push(svgEl("circle", { cx: px(0.48).toFixed(1), cy: 28, r: 12, fill: rgbCss(rightAvg) }));
+      washNodes.push(svgEl("g", { filter: "url(#live-blur-ambi)", opacity: "0.92" }, ambiGroup));
     }
     groups.forEach(g => {
-      const label = esc(g.name), aria = `${T("Identifier", "Identify")} ${label}`;
+      const label = g.name, aria = `${T("Identifier", "Identify")} ${label}`;
       if (g.pts.length >= 2) {
         const polyPts = g.pts.map(pt => `${px(pt.x).toFixed(1)},${py(pt.y).toFixed(1)}`).join(" ");
         const f = g.pts[0], l = g.pts[g.pts.length - 1];
-        const samePt = Math.abs(px(l.x) - px(f.x)) < 1 && Math.abs(py(l.y) - py(f.y)) < 1;
-        const solid = samePt ? rgbCss(LIVE_AVG_RGB(g.pts.map(pt => pt.rgb))) : null;
-        if (!samePt) stripDefs.push(`<linearGradient id="live-strip-${g.gIdx}" gradientUnits="userSpaceOnUse" x1="${px(f.x).toFixed(1)}" y1="${py(f.y).toFixed(1)}" x2="${px(l.x).toFixed(1)}" y2="${py(l.y).toFixed(1)}">${LIVE_GRAD_STOPS(g.pts.map(pt => pt.rgb))}</linearGradient>`);
-        const paint = g.isId ? "#fff" : ((!isActive || g.muted) ? "#5a6378" : (solid || `url(#live-strip-${g.gIdx})`));
-        lampParts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
-          (isActive && !g.muted ? `<polyline points="${polyPts}" fill="none" stroke="${paint}" stroke-width="7.5" stroke-linecap="round" opacity="0.8" filter="url(#live-blur-orb)"/>` : "") +
-          `<polyline points="${polyPts}" fill="none" stroke="${paint}" stroke-width="3.6" stroke-linecap="round"${g.muted ? ` stroke-dasharray="4 3" opacity="0.72"` : ""}/>` +
-          `<polyline points="${polyPts}" fill="none" stroke="rgba(0,0,0,0)" stroke-width="15"/>` +
-          `<title>${label}</title></g>`);
+        lampNodes.push(makeStripNode(g, polyPts, px(f.x), py(f.y), px(l.x), py(l.y), false));
       } else {
         const pt = g.pts[0], cx = px(pt.x), cy = py(pt.y);
         const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
-        if (isActive && !g.muted) washParts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="26" fill="${liveCol}" opacity="0.34" filter="url(#live-blur-lamp)"/>`);
-        lampParts.push(`<g class="live-ch" data-live-idx="${g.gIdx}" role="button" tabindex="0" aria-label="${aria}">` +
-          (g.isId ? `<circle class="ring" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="none" stroke="#fff" stroke-width="2.1"/>` : "") +
-          (isActive && !g.muted ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="13" fill="${liveCol}" opacity="0.6" filter="url(#live-blur-orb)"/>` : "") +
-          `<circle class="orb-core" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6.4" fill="${fillCol}" stroke="${g.isId ? "#ffffff" : "rgba(255,255,255,0.78)"}" stroke-width="${g.isId ? 2 : 1.1}"/>` +
-          (g.muted ? `<line x1="${(cx - 4.2).toFixed(1)}" y1="${(cy + 4.2).toFixed(1)}" x2="${(cx + 4.2).toFixed(1)}" y2="${(cy - 4.2).toFixed(1)}" stroke="rgba(255,255,255,0.86)" stroke-width="1.35" stroke-linecap="round"/>` : "") +
-          `<title>${label}</title></g>`);
+        if (isActive && !g.muted) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 26, fill: liveCol, opacity: "0.34", filter: "url(#live-blur-lamp)" }));
+        lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
+          g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: 9, fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
+          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 13, fill: liveCol, opacity: "0.6", filter: "url(#live-blur-orb)" }),
+          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: "6.4", fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.78)", "stroke-width": g.isId ? "2" : "1.1" }),
+          g.muted && svgEl("line", { x1: (cx - 4.2).toFixed(1), y1: (cy + 4.2).toFixed(1), x2: (cx + 4.2).toFixed(1), y2: (cy - 4.2).toFixed(1), stroke: "rgba(255,255,255,0.86)", "stroke-width": "1.35", "stroke-linecap": "round" }),
+          svgEl("title", null, label),
+        ));
       }
     });
   }
 
   const stripDefsEl = svg.querySelector("#lv-defs-strips");
-  if (stripDefsEl) stripDefsEl.innerHTML = stripDefs.join("");
+  if (stripDefsEl) stripDefsEl.replaceChildren(...stripDefs);
   const washEl = svg.querySelector("#lv-wash");
-  if (washEl) washEl.innerHTML = washParts.join("");
+  if (washEl) washEl.replaceChildren(...washNodes);
   const lampsEl = svg.querySelector("#lv-lamps");
-  if (lampsEl) lampsEl.innerHTML = lampParts.join("");
+  if (lampsEl) lampsEl.replaceChildren(...lampNodes);
 
   // Update clickable lamp pills in place when light roster hasn't changed (preserves focus + zero DOM churn!)
   if (pillsEl) {
     const pillKey = groups.map(g => `${g.name}|${g.pts.length >= 2 ? 1 : 0}`).join("\u0000");
     if (liveCache.pillKey !== pillKey) {
-      pillsEl.innerHTML = groups.map(g => {
+      pillsEl.replaceChildren(...groups.map(g => {
         const isStrip = g.pts.length >= 2;
-        const displayLabel = esc(g.name || `#${g.pts[0].id}`);
-        return `<button type="button" class="live-pill" data-live-idx="${g.gIdx}" title="${esc(g.name)}"><i class="sw${isStrip ? " strip" : ""}"></i><span>${displayLabel}</span></button>`;
-      }).join("");
+        const displayLabel = g.name || `#${g.pts[0].id}`;
+        return el("button", { type: "button", class: "live-pill", "data-live-idx": g.gIdx, title: g.name },
+          el("i", { class: isStrip ? "sw strip" : "sw" }),
+          el("span", null, displayLabel),
+        );
+      }));
       liveCache.pillKey = pillKey;
     }
     const btns = pillsEl.children;
@@ -1406,21 +1553,22 @@ function renderLiveVisualizer(resp) {
   }
 }
 
-function autoPresetOptionsHtml(selected) {
+function autoPresetOptionNodes(selected) {
   const list = Array.isArray(S.presets) ? S.presets : [];
-  const opts = [`<option value="">${T("Ne pas changer le profil", "Keep current preset")}</option>`];
+  const opts = [el("option", { value: "" }, T("Ne pas changer le profil", "Keep current preset"))];
   list.forEach(p => {
-    const label = esc(fr ? (p.nameFr || p.nameEn || p.id) : (p.nameEn || p.nameFr || p.id));
-    opts.push(`<option value="${esc(p.id)}" ${selected === p.id ? "selected" : ""}>${label}</option>`);
+    const label = String(fr ? (p.nameFr || p.nameEn || p.id) : (p.nameEn || p.nameFr || p.id));
+    const pid = String(p.id ?? "");
+    opts.push(el("option", { value: pid, selected: selected === pid }, label));
   });
-  return opts.join("");
+  return opts;
 }
 
 function syncAutoPresetOptions() {
   const sel = document.getElementById("autoPreset");
   if (!sel) return;
   const cur = sel.value;
-  sel.innerHTML = autoPresetOptionsHtml(cur);
+  sel.replaceChildren(...autoPresetOptionNodes(cur));
   updateAutomationSnippet();
 }
 
@@ -1458,25 +1606,31 @@ function renderLightsPanel(names) {
   if (!box) return;
   lightNames = Array.isArray(names) ? names.slice() : [];
   if (!lightNames.length) {
-    box.innerHTML = `<p style="font-size:14px;margin:4px 0 0">${T("Aucune lampe détectée pour l'instant. Lancez une synchronisation ou vérifiez l'espace de divertissement.", "No lights detected yet. Start syncing once or check your entertainment area.")}</p>`;
+    box.replaceChildren(el("p", { style: { fontSize: "14px", margin: "4px 0 0" } },
+      T("Aucune lampe détectée pour l'instant. Lancez une synchronisation ou vérifiez l'espace de divertissement.",
+        "No lights detected yet. Start syncing once or check your entertainment area.")));
     return;
   }
   const cfg = S.lights && typeof S.lights === "object" ? S.lights : {};
-  box.innerHTML = lightNames.map((name, idx) => {
+  const rows = lightNames.map((name, idx) => {
     const o = cfg[name] && typeof cfg[name] === "object" ? cfg[name] : {};
     const enabled = o.enabled !== false;
     const gainPct = Math.round((typeof o.gain === "number" && isFinite(o.gain) ? o.gain : 1) * 100);
-    const displayName = esc(name);
-    return `<div class="row" style="display:block">
-      <div style="display:flex;align-items:center;gap:10px">
-        <label class="grow" for="lg-en-${idx}">${displayName}</label>
-        <button type="button" class="btn soft xs" id="lg-id-${idx}">${T("Identifier", "Identify")}</button>
-        <span class="muted" id="lg-v-${idx}" style="font-variant-numeric:tabular-nums">${enabled ? gainPct + " %" : T("Off", "Off")}</span>
-        <label class="switch"><input id="lg-en-${idx}" type="checkbox" ${enabled ? "checked" : ""} aria-label="${T("Activer", "Enable")} ${displayName}"><span></span></label>
-      </div>
-      <input type="range" id="lg-g-${idx}" min="0" max="150" step="5" value="${gainPct}" ${enabled ? "" : "disabled"} aria-label="${T("Gain pour", "Gain for")} ${displayName}">
-    </div>`;
-  }).join("") + `<div id="lights-fb" class="fb" role="status"></div>`;
+    return el("div", { class: "row", style: { display: "block" } },
+      el("div", { style: { display: "flex", alignItems: "center", gap: "10px" } },
+        el("label", { class: "grow", for: `lg-en-${idx}` }, name),
+        el("button", { type: "button", class: "btn soft xs", id: `lg-id-${idx}` }, T("Identifier", "Identify")),
+        el("span", { class: "muted", id: `lg-v-${idx}`, style: { fontVariantNumeric: "tabular-nums" } }, enabled ? gainPct + " %" : T("Off", "Off")),
+        el("label", { class: "switch" },
+          el("input", { id: `lg-en-${idx}`, type: "checkbox", checked: enabled, "aria-label": `${T("Activer", "Enable")} ${name}` }),
+          el("span"),
+        ),
+      ),
+      el("input", { type: "range", id: `lg-g-${idx}`, min: 0, max: 150, step: 5, value: gainPct, disabled: !enabled, "aria-label": `${T("Gain pour", "Gain for")} ${name}` }),
+    );
+  });
+  rows.push(el("div", { id: "lights-fb", class: "fb", role: "status" }));
+  box.replaceChildren(...rows);
 
   const gainTimers = {};
   lightNames.forEach((name, idx) => {
@@ -1505,17 +1659,17 @@ function renderLightsPanel(names) {
 }
 
 function updateNightBadge() {
-  const el = document.getElementById("night-badge");
-  if (!el) return;
+  const node = document.getElementById("night-badge");
+  if (!node) return;
   if (S.nightActive) {
-    el.className = "tag ok";
-    el.textContent = T("Actif maintenant", "Active now");
+    node.className = "tag ok";
+    node.textContent = T("Actif maintenant", "Active now");
   } else if (S.nightEnabled) {
-    el.className = "tag";
-    el.textContent = T("Programmé", "Scheduled");
+    node.className = "tag";
+    node.textContent = T("Programmé", "Scheduled");
   } else {
-    el.className = "tag";
-    el.textContent = T("Inactif", "Off");
+    node.className = "tag";
+    node.textContent = T("Inactif", "Off");
   }
 }
 
@@ -1535,12 +1689,12 @@ function updatePauseButton() {
 function syncTuningControlsFromState() {
   Object.keys(SLIDERS).forEach(key => {
     const c = SLIDERS[key];
-    const el = document.getElementById(key);
+    const node = document.getElementById(key);
     const lbl = document.getElementById(key + "-v");
     const raw = S[key];
-    if (!el || !lbl || raw === undefined || raw === null) return;
+    if (!node || !lbl || raw === undefined || raw === null) return;
     const uiVal = c.scale === 1 ? Number(raw) : Math.round(Number(raw) * c.scale);
-    el.value = uiVal;
+    node.value = uiVal;
     lbl.textContent = c.fmt(uiVal);
   });
   const warm = document.getElementById("minBrightnessWarm");
@@ -1558,7 +1712,7 @@ function syncTuningControlsFromState() {
   updateCurve();
   const chips = document.getElementById("preset-chips");
   if (chips) {
-    chips.innerHTML = presetChipsHtml();
+    chips.replaceChildren(...presetChipsNodes());
     bindPresetChips();
   }
   syncAutoPresetOptions();
@@ -1587,60 +1741,95 @@ function bindPresetChips() {
   });
 }
 
+function switchRow(id, labelText, helpText, checked) {
+  return el("div", { class: "row" },
+    el("div", { class: "grow" },
+      el("label", { for: id }, labelText),
+      el("small", null, helpText),
+    ),
+    el("label", { class: "switch" },
+      el("input", { id, type: "checkbox", checked }),
+      el("span"),
+    ),
+  );
+}
+
 /* ---------- screens ---------- */
 const screens = {
   welcome() {
-    render(`${progress("welcome")}
-    <div class="eyebrow">AmbiHue Sync</div>
-    <h1>${T("Bienvenue", "Welcome")}</h1>
-    <p>${T("Vos lampes Philips Hue suivent l'Ambilight de votre téléviseur dès que vous l'activez. Quand vous l'éteignez, l'application Hue reprend la main.",
-           "Your Philips Hue lights follow your TV’s Ambilight – as soon as you switch Ambilight on. Switch it off and the Hue app takes over again.")}</p>
-    <div class="card"><ol class="steps">
-      <li>${T("Connecter le pont Hue", "Connect the Hue Bridge")}</li>
-      <li>${T("Choisir un espace de divertissement", "Choose an entertainment area")}</li>
-      <li>${T("Appairer le téléviseur", "Pair the TV")}</li>
-      <li>${T("Vérifier la taille de la TV et tester", "Check the TV size and test")}</li>
-    </ol></div>
-    <p class="muted" style="font-size:15px">${T("Environ 3 minutes. Vous aurez besoin d'accéder au pont Hue et à la télécommande.",
-      "Takes about 3 minutes. You’ll need access to the Hue Bridge and the remote.")}</p>
-    <button type="button" class="btn" id="next">${T("Commencer", "Get started")}</button>`);
+    render([
+      progress("welcome"),
+      el("div", { class: "eyebrow" }, "AmbiHue Sync"),
+      el("h1", null, T("Bienvenue", "Welcome")),
+      el("p", null, T("Vos lampes Philips Hue suivent l'Ambilight de votre téléviseur dès que vous l'activez. Quand vous l'éteignez, l'application Hue reprend la main.",
+        "Your Philips Hue lights follow your TV’s Ambilight – as soon as you switch Ambilight on. Switch it off and the Hue app takes over again.")),
+      el("div", { class: "card" },
+        el("ol", { class: "steps" },
+          el("li", null, T("Connecter le pont Hue", "Connect the Hue Bridge")),
+          el("li", null, T("Choisir un espace de divertissement", "Choose an entertainment area")),
+          el("li", null, T("Appairer le téléviseur", "Pair the TV")),
+          el("li", null, T("Vérifier la taille de la TV et tester", "Check the TV size and test")),
+        ),
+      ),
+      el("p", { class: "muted", style: { fontSize: "15px" } },
+        T("Environ 3 minutes. Vous aurez besoin d'accéder au pont Hue et à la télécommande.",
+          "Takes about 3 minutes. You’ll need access to the Hue Bridge and the remote.")),
+      el("button", { type: "button", class: "btn", id: "next" }, T("Commencer", "Get started")),
+    ]);
     on("next", "click", () => go(S.huePaired ? "area" : "bridge"));
   },
 
   async bridge() {
-    render(`${progress("bridge")}
-    <div class="eyebrow">${T("Étape 1 sur 5", "Step 1 of 5")}</div>
-    <h1>${T("Trouver le pont Hue", "Find the Hue Bridge")}</h1>
-    <p id="msg"><span class="spinner"></span>&nbsp; ${T("Recherche sur le réseau …", "Searching your network …")}</p>
-    <div id="body"></div>`);
-    let r = await api("hue/discover", {}).catch(() => ({}));
+    render([
+      progress("bridge"),
+      el("div", { class: "eyebrow" }, T("Étape 1 sur 5", "Step 1 of 5")),
+      el("h1", null, T("Trouver le pont Hue", "Find the Hue Bridge")),
+      el("p", { id: "msg" }, el("span", { class: "spinner" }), "\u00a0 ", T("Recherche sur le réseau …", "Searching your network …")),
+      el("div", { id: "body" }),
+    ]);
+    const r = await api("hue/discover", {}).catch(() => ({}));
     const body = document.getElementById("body"), msg = document.getElementById("msg");
+    if (!body || !msg) return;
     if (!r.ip) {
       msg.textContent = T("Aucun pont trouvé. Saisissez son adresse IP (app Hue → Paramètres → Ponts Hue).",
-                          "No bridge found. Enter its IP address (Hue app → Settings → Bridges).");
-      body.innerHTML = `<div class="card"><label class="field-lbl" for="ip">${T("Adresse IP du pont", "Bridge IP address")}</label><input id="ip" type="text" inputmode="decimal" placeholder="192.168.1.20" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
-        <button type="button" class="btn" id="use">${T("Continuer", "Continue")}</button>`;
+        "No bridge found. Enter its IP address (Hue app → Settings → Bridges).");
+      body.replaceChildren(
+        el("div", { class: "card" },
+          el("label", { class: "field-lbl", for: "ip" }, T("Adresse IP du pont", "Bridge IP address")),
+          el("input", { id: "ip", type: "text", inputmode: "decimal", placeholder: "192.168.1.20", autocorrect: "off", autocapitalize: "none", spellcheck: "false" }),
+        ),
+        el("button", { type: "button", class: "btn", id: "use" }, T("Continuer", "Continue")),
+      );
       on("use", "click", () => link(document.getElementById("ip").value.trim()));
       return;
     }
     link(r.ip);
 
     function link(ip) {
-      msg.innerHTML = T("Pont trouvé", "Bridge found") + ` <span class="tag">${esc(ip)}</span>`;
-      body.innerHTML = `
-      <div class="hero"><svg class="pulse" width="160" height="160" viewBox="0 0 120 120">
-        <circle class="ring" cx="60" cy="60" r="44" fill="none" stroke="var(--accent)" stroke-width="3"/>
-        <rect x="22" y="22" width="76" height="76" rx="18" fill="var(--card)" stroke="var(--line)" stroke-width="2"/>
-        <circle cx="60" cy="60" r="16" fill="var(--accent)"/></svg></div>
-      <h2 class="center">${T("Appuyez maintenant sur le bouton rond<br>au-dessus du pont Hue", "Now press the round button<br>on top of the Hue Bridge")}</h2>
-      <p class="center" id="cd"></p>`;
+      msg.replaceChildren(T("Pont trouvé", "Bridge found"), " ", el("span", { class: "tag" }, String(ip)));
+      body.replaceChildren(
+        el("div", { class: "hero" },
+          svgEl("svg", { class: "pulse", width: 160, height: 160, viewBox: "0 0 120 120" },
+            svgEl("circle", { class: "ring", cx: 60, cy: 60, r: 44, fill: "none", stroke: "var(--accent)", "stroke-width": 3 }),
+            svgEl("rect", { x: 22, y: 22, width: 76, height: 76, rx: 18, fill: "var(--card)", stroke: "var(--line)", "stroke-width": 2 }),
+            svgEl("circle", { cx: 60, cy: 60, r: 16, fill: "var(--accent)" }),
+          ),
+        ),
+        el("h2", { class: "center" }, ...(fr
+          ? ["Appuyez maintenant sur le bouton rond", el("br"), "au-dessus du pont Hue"]
+          : ["Now press the round button", el("br"), "on top of the Hue Bridge"])),
+        el("p", { class: "center", id: "cd" }),
+      );
       let left = 60, busy = false;
       const tick = async () => {
-        document.getElementById("cd") && (document.getElementById("cd").textContent = T(`En attente de l'appui … ${left}s`, `Waiting for the button … ${left}s`));
+        const cd = document.getElementById("cd");
+        if (cd) cd.textContent = T(`En attente de l'appui … ${left}s`, `Waiting for the button … ${left}s`);
         if (left-- <= 0) {
           clearTimers();
-          body.innerHTML += `<button type="button" class="btn" id="again">${T("Réessayer", "Try again")}</button>`;
-          on("again", "click", () => link(ip));
+          if (!document.getElementById("again")) {
+            body.appendChild(el("button", { type: "button", class: "btn", id: "again" }, T("Réessayer", "Try again")));
+            on("again", "click", () => link(ip));
+          }
           return;
         }
         if (busy || left % 2) return;
@@ -1654,34 +1843,50 @@ const screens = {
   },
 
   async area() {
-    render(`${progress("area")}
-    <div class="eyebrow">${T("Étape 2 sur 5", "Step 2 of 5")}</div>
-    <h1>${T("Espace de divertissement", "Entertainment area")}</h1>
-    <p>${T("Choisissez l'espace regroupant les lumières autour de votre téléviseur. Il se crée dans l'application Hue.",
-           "Choose the area with the lights around your TV. You create it in the Hue app.")}</p>
-    <div id="list"><p><span class="spinner"></span></p></div>
-    <details id="howto"><summary>${T("Comment créer un espace", "How to create an area")}</summary>${guide()}</details>
-    <button type="button" class="btn soft" id="reload">${T("Actualiser", "Refresh")}</button>
-    <button type="button" class="btn" id="next" disabled>${T("Continuer", "Continue")}</button>`);
+    render([
+      progress("area"),
+      el("div", { class: "eyebrow" }, T("Étape 2 sur 5", "Step 2 of 5")),
+      el("h1", null, T("Espace de divertissement", "Entertainment area")),
+      el("p", null, T("Choisissez l'espace regroupant les lumières autour de votre téléviseur. Il se crée dans l'application Hue.",
+        "Choose the area with the lights around your TV. You create it in the Hue app.")),
+      el("div", { id: "list" }, el("p", null, el("span", { class: "spinner" }))),
+      el("details", { id: "howto" },
+        el("summary", null, T("Comment créer un espace", "How to create an area")),
+        guideNodes(),
+      ),
+      el("button", { type: "button", class: "btn soft", id: "reload" }, T("Actualiser", "Refresh")),
+      el("button", { type: "button", class: "btn", id: "next", disabled: true }, T("Continuer", "Continue")),
+    ]);
     let chosen = S.areaId;
     on("reload", "click", load);
     on("next", "click", async () => { await api("area", { id: chosen }); await refresh(); go(S.tvPaired ? "lights" : "tv"); });
     load();
     async function load() {
       const list = document.getElementById("list");
-      list.innerHTML = `<p><span class="spinner"></span></p>`;
+      if (!list) return;
+      list.replaceChildren(el("p", null, el("span", { class: "spinner" })));
       const r = await api("areas").catch(() => ({ areas: [] }));
       const areas = r.areas || [];
       if (!areas.length) {
-        list.innerHTML = `<div class="note">${T("Aucun espace de divertissement trouvé. Créez-en un dans l'application Hue :", "No entertainment area yet. Create one in the Hue app:")}</div>`;
-        document.getElementById("howto").open = true;
+        list.replaceChildren(el("div", { class: "note" }, T("Aucun espace de divertissement trouvé. Créez-en un dans l'application Hue :", "No entertainment area yet. Create one in the Hue app:")));
+        const howto = document.getElementById("howto");
+        if (howto) howto.open = true;
         return;
       }
       if (areas.length === 1 && !chosen) chosen = areas[0].id;
-      list.innerHTML = areas.map(a => `
-        <button type="button" class="choice ${a.id === chosen ? "on" : ""}" data-id="${esc(a.id)}"><span class="dot"></span>
-          <span class="grow"><b>${esc(a.name)}</b><br>${a.lights.map(l => `<span class="tag">${esc(l)}</span>`).join("") || `<small class="muted">${a.channels} ${T("canaux", "channels")}</small>`}</span>
-        </button>`).join("");
+      list.replaceChildren(...areas.map(a => {
+        const lights = Array.isArray(a.lights) ? a.lights : [];
+        return el("button", { type: "button", class: a.id === chosen ? "choice on" : "choice", "data-id": String(a.id ?? "") },
+          el("span", { class: "dot" }),
+          el("span", { class: "grow" },
+            el("b", null, String(a.name ?? "")),
+            el("br"),
+            lights.length
+              ? lights.map(l => el("span", { class: "tag" }, String(l)))
+              : el("small", { class: "muted" }, `${a.channels} ${T("canaux", "channels")}`),
+          ),
+        );
+      }));
       list.querySelectorAll(".choice").forEach(b => b.onclick = () => {
         chosen = b.dataset.id;
         list.querySelectorAll(".choice").forEach(x => x.classList.toggle("on", x === b));
@@ -1692,26 +1897,37 @@ const screens = {
   },
 
   tv() {
-    render(`${progress("tv")}
-    <div class="eyebrow">${T("Étape 3 sur 5", "Step 3 of 5")}</div>
-    <h1>${T("Appairer le téléviseur", "Pair the TV")}</h1>
-    <p>${T("Pour autoriser la lecture des couleurs Ambilight, la TV va afficher un code à 4 chiffres.",
-           "So the app may read the Ambilight colours, the TV will show a 4-digit code.")}</p>
-    <div id="body"><button type="button" class="btn" id="req">${T("Afficher le code sur la TV", "Show code on the TV")}</button></div>`);
+    render([
+      progress("tv"),
+      el("div", { class: "eyebrow" }, T("Étape 3 sur 5", "Step 3 of 5")),
+      el("h1", null, T("Appairer le téléviseur", "Pair the TV")),
+      el("p", null, T("Pour autoriser la lecture des couleurs Ambilight, la TV va afficher un code à 4 chiffres.",
+        "So the app may read the Ambilight colours, the TV will show a 4-digit code.")),
+      el("div", { id: "body" },
+        el("button", { type: "button", class: "btn", id: "req" }, T("Afficher le code sur la TV", "Show code on the TV")),
+      ),
+    ]);
     on("req", "click", request);
     async function request() {
       const body = document.getElementById("body");
-      body.innerHTML = `<p><span class="spinner"></span></p>`;
+      if (!body) return;
+      body.replaceChildren(el("p", null, el("span", { class: "spinner" })));
       const r = await api("tv/request", {}).catch(e => ({ error: e.message }));
       if (!r.ok) {
-        body.innerHTML = `<div class="note">${T("Le téléviseur ne répond pas.", "The TV did not respond.")} <small>${esc(r.error)}</small></div>
-          <button type="button" class="btn" id="req">${T("Réessayer", "Try again")}</button>`;
+        body.replaceChildren(
+          el("div", { class: "note" }, T("Le téléviseur ne répond pas.", "The TV did not respond."), " ", el("small", null, String(r.error || ""))),
+          el("button", { type: "button", class: "btn", id: "req" }, T("Réessayer", "Try again")),
+        );
         on("req", "click", request); return;
       }
-      body.innerHTML = `<div class="card"><label class="center field-lbl" for="pin">${T("Saisissez le code affiché sur la TV", "Enter the code shown on the TV")}</label>
-        <input id="pin" class="pin" type="tel" inputmode="numeric" maxlength="4" autocomplete="one-time-code" placeholder="••••"></div>
-        <button type="button" class="btn" id="ok" disabled>${T("Appairer", "Pair")}</button>
-        <button type="button" class="btn ghost" id="req">${T("Afficher un nouveau code", "Show a new code")}</button>`;
+      body.replaceChildren(
+        el("div", { class: "card" },
+          el("label", { class: "center field-lbl", for: "pin" }, T("Saisissez le code affiché sur la TV", "Enter the code shown on the TV")),
+          el("input", { id: "pin", class: "pin", type: "tel", inputmode: "numeric", maxlength: 4, autocomplete: "one-time-code", placeholder: "••••" }),
+        ),
+        el("button", { type: "button", class: "btn", id: "ok", disabled: true }, T("Appairer", "Pair")),
+        el("button", { type: "button", class: "btn ghost", id: "req" }, T("Afficher un nouveau code", "Show a new code")),
+      );
       const pin = document.getElementById("pin");
       pin.focus();
       pin.oninput = () => {
@@ -1722,7 +1938,8 @@ const screens = {
       on("req", "click", request);
       on("ok", "click", async () => {
         const ok = document.getElementById("ok");
-        if (ok.dataset.busy) return; ok.dataset.busy = "1"; ok.innerHTML = '<span class="spinner"></span>';
+        if (ok.dataset.busy) return; ok.dataset.busy = "1";
+        ok.replaceChildren(el("span", { class: "spinner" }));
         const g = await api("tv/grant", { pin: pin.value }).catch(() => ({}));
         if (g.ok) { await refresh(); go("lights"); }
         else { pin.value = ""; pin.placeholder = T("erroné", "wrong"); ok.disabled = true; delete ok.dataset.busy; ok.textContent = T("Appairer", "Pair"); }
@@ -1733,13 +1950,18 @@ const screens = {
   lights() { lightsForm(true); },
 
   test() {
-    render(`${progress("test")}
-    <div class="eyebrow">${T("Étape 5 sur 5", "Step 5 of 5")}</div>
-    <h1>${T("Essayer", "Try it out")}</h1>
-    <p>${T("Activez maintenant l'Ambilight avec la télécommande. Vos lumières devraient réagir en moins de 2 secondes.",
-           "Now switch Ambilight on with the remote. Your lights should join in within 2 seconds.")}</p>
-    <div class="card"><div class="status" id="st"><i></i><span>…</span></div><p id="sub" style="margin:8px 0 0;font-size:15px"></p></div>
-    <button type="button" class="btn" id="done">${T("Terminé", "Done")}</button>`);
+    render([
+      progress("test"),
+      el("div", { class: "eyebrow" }, T("Étape 5 sur 5", "Step 5 of 5")),
+      el("h1", null, T("Essayer", "Try it out")),
+      el("p", null, T("Activez maintenant l'Ambilight avec la télécommande. Vos lumières devraient réagir en moins de 2 secondes.",
+        "Now switch Ambilight on with the remote. Your lights should join in within 2 seconds.")),
+      el("div", { class: "card" },
+        el("div", { class: "status", id: "st" }, el("i"), el("span", null, "…")),
+        el("p", { id: "sub", style: { margin: "8px 0 0", fontSize: "15px" } }),
+      ),
+      el("button", { type: "button", class: "btn", id: "done" }, T("Terminé", "Done")),
+    ]);
     const upd = async () => {
       await refresh().catch(() => {});
       const st = document.getElementById("st"), sub = document.getElementById("sub");
@@ -1755,223 +1977,266 @@ const screens = {
     rememberActiveMode(S.mode);
     if (!TABS.includes(activeTab)) activeTab = "home";
     const modes = [["ambilight", T("Avec Ambilight", "With Ambilight")], ["always", T("Toujours", "Always")], ["off", T("Désactivé", "Off")]];
-    render(`
-    <section id="panel-home" class="tab-panel" role="tabpanel" aria-labelledby="tab-home" data-panel="home"${activeTab === "home" ? "" : " hidden"}>
-      <div class="eyebrow">AmbiHue Sync</div>
-      <h1>${T("Accueil", "Home")}</h1>
-      <div class="card">
-        <div class="status-head">
-          <div class="status" id="st"><i></i><span>…</span></div>
-          <button type="button" class="${S.mode === "off" ? "btn sm" : "btn soft sm"}" id="btnPause">${S.mode === "off" ? T("Reprendre", "Resume") : T("Pause", "Pause")}</button>
-        </div>
-        <p id="sub" style="margin:8px 0 0;font-size:14.5px"></p>
-      </div>
+    const liveViews = [
+      ["iso", T("Pièce 2.5D", "Room 2.5D")],
+      ["threeq", T("Angle 3/4", "3/4 View")],
+      ["front", T("Face", "Front")],
+      ["room", T("Dessus", "Top")],
+    ];
 
-      <h2>${T("Salon 2.5D en direct", "Live 2.5D room")}</h2>
-      <div class="card live-box">
-        <div class="seg seg-4" id="liveView" role="group" aria-label="${T("Angle de vue du salon", "Room viewing angle")}" style="margin-bottom:10px">
-          <button type="button" data-v="iso" class="${liveView === "iso" ? "on" : ""}" aria-pressed="${liveView === "iso"}">${T("Pièce 2.5D", "Room 2.5D")}</button>
-          <button type="button" data-v="threeq" class="${liveView === "threeq" ? "on" : ""}" aria-pressed="${liveView === "threeq"}">${T("Angle 3/4", "3/4 View")}</button>
-          <button type="button" data-v="front" class="${liveView === "front" ? "on" : ""}" aria-pressed="${liveView === "front"}">${T("Face", "Front")}</button>
-          <button type="button" data-v="room" class="${liveView === "room" ? "on" : ""}" aria-pressed="${liveView === "room"}">${T("Dessus", "Top")}</button>
-        </div>
-        <div class="live-stage">
-          <svg id="live-svg" class="live-svg" width="360" height="220" viewBox="0 0 360 220" role="img" aria-label="${T("Schéma en direct de votre salon et de vos lampes Hue en 2.5D", "Live 2.5D diagram of your living room and Hue lights")}"></svg>
-        </div>
-        <div id="live-pills" class="live-pills"></div>
-        <p id="live-meta" class="muted" style="font-size:13px;margin:8px 0 2px">${T("Chargement des couleurs en direct…", "Loading live colours…")}</p>
-        <p class="muted" style="font-size:12px;margin:0">${T("Positions lues depuis votre espace Philips Hue. Touchez une lampe ou une pastille pour la faire clignoter.", "Positions read from your Philips Hue area. Tap a light or pill to flash it.")}</p>
-        <div id="live-fb" class="fb" role="status"></div>
-      </div>
+    const panelHome = el("section", { id: "panel-home", class: "tab-panel", role: "tabpanel", "aria-labelledby": "tab-home", "data-panel": "home", hidden: activeTab !== "home" },
+      el("div", { class: "eyebrow" }, "AmbiHue Sync"),
+      el("h1", null, T("Accueil", "Home")),
+      el("div", { class: "card" },
+        el("div", { class: "status-head" },
+          el("div", { class: "status", id: "st" }, el("i"), el("span", null, "…")),
+          el("button", { type: "button", class: S.mode === "off" ? "btn sm" : "btn soft sm", id: "btnPause" },
+            S.mode === "off" ? T("Reprendre", "Resume") : T("Pause", "Pause")),
+        ),
+        el("p", { id: "sub", style: { margin: "8px 0 0", fontSize: "14.5px" } }),
+      ),
 
-      <h2>${T("Profils", "Presets")}</h2>
-      <div class="card">
-        <div class="chips" id="preset-chips">${presetChipsHtml()}</div>
-        <details class="sub-det"><summary>${T("Enregistrer comme nouveau profil", "Save as new preset")}</summary>
-          <div class="det-body">
-            <div class="save-row">
-              <label for="presetName" class="muted" style="position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden">${T("Nom du profil", "Preset name")}</label>
-              <input id="presetName" type="text" maxlength="32" placeholder="${T("Nouveau profil (ex. Film HDR)", "New preset (e.g. HDR Movie)")}">
-              <button type="button" class="btn soft sm" id="presetSave">${T("Enregistrer", "Save")}</button>
-            </div>
-          </div>
-        </details>
-        <div id="preset-fb" class="fb" role="status"></div>
-      </div>
+      el("h2", null, T("Salon 2.5D en direct", "Live 2.5D room")),
+      el("div", { class: "card live-box" },
+        el("div", { class: "seg seg-4", id: "liveView", role: "group", "aria-label": T("Angle de vue du salon", "Room viewing angle"), style: { marginBottom: "10px" } },
+          liveViews.map(([v, label]) => el("button", { type: "button", "data-v": v, class: liveView === v ? "on" : "", "aria-pressed": liveView === v ? "true" : "false" }, label)),
+        ),
+        el("div", { class: "live-stage" },
+          svgEl("svg", { id: "live-svg", class: "live-svg", width: 360, height: 220, viewBox: "0 0 360 220", role: "img", "aria-label": T("Schéma en direct de votre salon et de vos lampes Hue en 2.5D", "Live 2.5D diagram of your living room and Hue lights") }),
+        ),
+        el("div", { id: "live-pills", class: "live-pills" }),
+        el("p", { id: "live-meta", class: "muted", style: { fontSize: "13px", margin: "8px 0 2px" } }, T("Chargement des couleurs en direct…", "Loading live colours…")),
+        el("p", { class: "muted", style: { fontSize: "12px", margin: "0" } },
+          T("Positions lues depuis votre espace Philips Hue. Touchez une lampe ou une pastille pour la faire clignoter.",
+            "Positions read from your Philips Hue area. Tap a light or pill to flash it.")),
+        el("div", { id: "live-fb", class: "fb", role: "status" }),
+      ),
 
-      <h2>${T("Déclenchement", "Sync mode")}</h2>
-      <div class="card">
-        <div class="seg" id="mode">${modes.map(([v, l]) => `<button type="button" data-v="${v}" class="${S.mode === v ? "on" : ""}">${l}</button>`).join("")}</div>
-        <p style="margin:10px 0 0;font-size:13.5px">${T("« Avec Ambilight » : Hue suit la TV uniquement lorsque l'Ambilight est activé.",
-          "“With Ambilight”: Hue follows the TV only while Ambilight is on.")}</p>
-      </div>
-    </section>
+      el("h2", null, T("Profils", "Presets")),
+      el("div", { class: "card" },
+        el("div", { class: "chips", id: "preset-chips" }, presetChipsNodes()),
+        el("details", { class: "sub-det" },
+          el("summary", null, T("Enregistrer comme nouveau profil", "Save as new preset")),
+          el("div", { class: "det-body" },
+            el("div", { class: "save-row" },
+              el("label", { for: "presetName", class: "muted", style: { position: "absolute", clipPath: "inset(50%)", width: "1px", height: "1px", overflow: "hidden" } }, T("Nom du profil", "Preset name")),
+              el("input", { id: "presetName", type: "text", maxlength: 32, placeholder: T("Nouveau profil (ex. Film HDR)", "New preset (e.g. HDR Movie)") }),
+              el("button", { type: "button", class: "btn soft sm", id: "presetSave" }, T("Enregistrer", "Save")),
+            ),
+          ),
+        ),
+        el("div", { id: "preset-fb", class: "fb", role: "status" }),
+      ),
 
-    <section id="panel-colors" class="tab-panel" role="tabpanel" aria-labelledby="tab-colors" data-panel="colors"${activeTab === "colors" ? "" : " hidden"}>
-      <div class="eyebrow">AmbiHue Sync</div>
-      <h1>${T("Couleurs", "Colours")}</h1>
-      <h2>${T("Luminosité & couleurs", "Brightness & colour")}</h2>
-      <div class="card">
-        ${slider("brightness", S.brightness)}
-        ${slider("whiteBrightness", S.whiteBrightness ?? S.brightness)}
-        ${slider("saturation", S.saturation)}
-        ${slider("gamma", S.gamma ?? 1)}
-        ${slider("minBrightness", S.minBrightness ?? 0)}
-        <div class="row">
-          <div class="grow"><label for="minBrightnessWarm">${T("Teinte chaude (2700K)", "Warm tint (2700K)")}</label>
-            <small>${T("Appliquée au plancher anti-noir OLED pour un rendu doux", "Applied to the OLED black floor for a warm glow")}</small></div>
-          <label class="switch"><input id="minBrightnessWarm" type="checkbox" ${S.minBrightnessWarm !== false ? "checked" : ""}><span></span></label>
-        </div>
-        <div class="curve-box">
-          <svg id="curve-svg" class="curve-svg" width="320" height="132" viewBox="0 0 320 132" role="img" aria-label="${T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor")}"></svg>
-          <div class="curve-legend">
-            <span><i style="background:var(--ambi-grad)"></i>${T("Couleurs saturées", "Saturated colours")}</span>
-            <span><i style="background:#98989d"></i>${T("Blancs / gris", "Whites / greys")}</span>
-            <span id="curve-floor-leg" style="display:none"><i style="background:#ff9f0a"></i>${T("Plancher OLED", "OLED floor")}</span>
-          </div>
-        </div>
-      </div>
+      el("h2", null, T("Déclenchement", "Sync mode")),
+      el("div", { class: "card" },
+        el("div", { class: "seg", id: "mode" },
+          modes.map(([v, label]) => el("button", { type: "button", "data-v": v, class: S.mode === v ? "on" : "" }, label)),
+        ),
+        el("p", { style: { margin: "10px 0 0", fontSize: "13.5px" } },
+          T("« Avec Ambilight » : Hue suit la TV uniquement lorsque l'Ambilight est activé.",
+            "“With Ambilight”: Hue follows the TV only while Ambilight is on.")),
+      ),
+    );
 
-      ${S.hasGradient === false ? "" : `<h2>${T("Bandeau LED", "Light strip")}</h2>
-      <div class="card">
-        <div class="seg" id="smode">${[["fast", T("Rapide", "Fast")], ["precise", T("Précis", "Precise")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(S.stripMode || "fast") === v ? "on" : ""}">${l}</button>`).join("")}</div>
-        <p style="margin:10px 0 0;font-size:13.5px">${T("<b>Rapide</b> : temps de réponse court, 3 segments via le flux Entertainment. <b>Précis</b> : couleurs plus fines (5 points), plus lent.",
-          "<b>Fast</b>: quick response, 3 segments via the Hue entertainment stream. <b>Precise</b>: finer colours (5 points), slower.")}</p>
-      </div>`}
+    const panelColors = el("section", { id: "panel-colors", class: "tab-panel", role: "tabpanel", "aria-labelledby": "tab-colors", "data-panel": "colors", hidden: activeTab !== "colors" },
+      el("div", { class: "eyebrow" }, "AmbiHue Sync"),
+      el("h1", null, T("Couleurs", "Colours")),
+      el("h2", null, T("Luminosité & couleurs", "Brightness & colour")),
+      el("div", { class: "card" },
+        sliderNode("brightness", S.brightness),
+        sliderNode("whiteBrightness", S.whiteBrightness ?? S.brightness),
+        sliderNode("saturation", S.saturation),
+        sliderNode("gamma", S.gamma ?? 1),
+        sliderNode("minBrightness", S.minBrightness ?? 0),
+        switchRow("minBrightnessWarm", T("Teinte chaude (2700K)", "Warm tint (2700K)"),
+          T("Appliquée au plancher anti-noir OLED pour un rendu doux", "Applied to the OLED black floor for a warm glow"),
+          S.minBrightnessWarm !== false),
+        el("div", { class: "curve-box" },
+          svgEl("svg", { id: "curve-svg", class: "curve-svg", width: 320, height: 132, viewBox: "0 0 320 132", role: "img", "aria-label": T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor") }),
+          el("div", { class: "curve-legend" },
+            el("span", null, el("i", { style: { background: "var(--ambi-grad)" } }), T("Couleurs saturées", "Saturated colours")),
+            el("span", null, el("i", { style: { background: "#98989d" } }), T("Blancs / gris", "Whites / greys")),
+            el("span", { id: "curve-floor-leg", style: { display: "none" } }, el("i", { style: { background: "#ff9f0a" } }), T("Plancher OLED", "OLED floor")),
+          ),
+        ),
+      ),
 
-      <details><summary>${T("Mode nuit automatique", "Automatic night mode")} <span id="night-badge" class="tag" style="margin-left:6px"></span></summary>
-        <div class="det-body">
-          <div class="row">
-            <div class="grow"><label for="nightEnabled">${T("Activer le mode nuit", "Enable night mode")}</label>
-              <small>${T("Atténue automatiquement les lumières sur la plage horaire choisie", "Automatically dims the lights during the chosen window")}</small></div>
-            <label class="switch"><input id="nightEnabled" type="checkbox" ${S.nightEnabled ? "checked" : ""}><span></span></label>
-          </div>
-          <div class="time-row">
-            <span class="grow">${T("Plage horaire", "Time window")}</span>
-            <div class="time-pair">
-              <label for="nightStart" class="muted" style="font-size:14px">${T("Début", "Start")}</label>
-              <input id="nightStart" type="time" value="${esc(S.nightStart || "22:30")}">
-              <label for="nightEnd" class="muted" style="font-size:14px">${T("Fin", "End")}</label>
-              <input id="nightEnd" type="time" value="${esc(S.nightEnd || "07:00")}">
-            </div>
-          </div>
-          ${slider("nightBrightnessScale", S.nightBrightnessScale ?? 0.6)}
-          ${slider("nightWhiteScale", S.nightWhiteScale ?? 0.5)}
-        </div>
-      </details>
+      ...(S.hasGradient === false ? [] : [
+        el("h2", null, T("Bandeau LED", "Light strip")),
+        el("div", { class: "card" },
+          el("div", { class: "seg", id: "smode" },
+            [["fast", T("Rapide", "Fast")], ["precise", T("Précis", "Precise")]].map(([v, label]) =>
+              el("button", { type: "button", "data-v": v, class: (S.stripMode || "fast") === v ? "on" : "" }, label)),
+          ),
+          el("p", { style: { margin: "10px 0 0", fontSize: "13.5px" } }, ...(fr
+            ? [el("b", null, "Rapide"), " : temps de réponse court, 3 segments via le flux Entertainment. ", el("b", null, "Précis"), " : couleurs plus fines (5 points), plus lent."]
+            : [el("b", null, "Fast"), ": quick response, 3 segments via the Hue entertainment stream. ", el("b", null, "Precise"), ": finer colours (5 points), slower."])),
+        ),
+      ]),
 
-      <details><summary>${T("Réglages fins", "Fine-tuning")}</summary>
-        <div class="det-body">
-          ${slider("smoothingMs", S.smoothingMs)}
-          ${slider("sceneCut", S.sceneCut ?? 0.35)}
-          ${slider("spread", S.spread ?? 0.45)}
-          ${slider("targetFps", S.targetFps ?? 25)}
-          <div class="row">
-            <div class="grow"><label for="preserveHue">${T("Préserver les teintes (> 100 %)", "Preserve hue above 100%")}</label>
-              <small>${T("Évite la dérive des couleurs vives vers le jaune quand la luminosité dépasse 100 %", "Prevents bright colours shifting toward yellow above 100% brightness")}</small></div>
-            <label class="switch"><input id="preserveHue" type="checkbox" ${S.preserveHue ? "checked" : ""}><span></span></label>
-          </div>
-        </div>
-      </details>
-    </section>
+      el("details", null,
+        el("summary", null, T("Mode nuit automatique", "Automatic night mode"), " ", el("span", { id: "night-badge", class: "tag", style: { marginLeft: "6px" } })),
+        el("div", { class: "det-body" },
+          switchRow("nightEnabled", T("Activer le mode nuit", "Enable night mode"),
+            T("Atténue automatiquement les lumières sur la plage horaire choisie", "Automatically dims the lights during the chosen window"),
+            !!S.nightEnabled),
+          el("div", { class: "time-row" },
+            el("span", { class: "grow" }, T("Plage horaire", "Time window")),
+            el("div", { class: "time-pair" },
+              el("label", { for: "nightStart", class: "muted", style: { fontSize: "14px" } }, T("Début", "Start")),
+              el("input", { id: "nightStart", type: "time", value: S.nightStart || "22:30" }),
+              el("label", { for: "nightEnd", class: "muted", style: { fontSize: "14px" } }, T("Fin", "End")),
+              el("input", { id: "nightEnd", type: "time", value: S.nightEnd || "07:00" }),
+            ),
+          ),
+          sliderNode("nightBrightnessScale", S.nightBrightnessScale ?? 0.6),
+          sliderNode("nightWhiteScale", S.nightWhiteScale ?? 0.5),
+        ),
+      ),
 
-    <section id="panel-lights" class="tab-panel" role="tabpanel" aria-labelledby="tab-lights" data-panel="lights"${activeTab === "lights" ? "" : " hidden"}>
-      <div class="eyebrow">AmbiHue Sync</div>
-      <h1>${T("Lampes", "Lights")}</h1>
-      <h2>${T("Espace & téléviseur", "Area & TV")}</h2>
-      <div class="card">
-        <div class="row"><div class="grow">${T("Espace de divertissement", "Entertainment area")}<small>${esc(S.areaName || "–")}</small></div><button type="button" class="btn soft sm" id="area">${T("Modifier", "Change")}</button></div>
-        <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${Math.round(S.tvWidthCm / 2.214)}″</small></div><button type="button" class="btn soft sm" id="lights">${T("Ajuster", "Adjust")}</button></div>
-      </div>
+      el("details", null,
+        el("summary", null, T("Réglages fins", "Fine-tuning")),
+        el("div", { class: "det-body" },
+          sliderNode("smoothingMs", S.smoothingMs),
+          sliderNode("sceneCut", S.sceneCut ?? 0.35),
+          sliderNode("spread", S.spread ?? 0.45),
+          sliderNode("targetFps", S.targetFps ?? 25),
+          switchRow("preserveHue", T("Préserver les teintes (> 100 %)", "Preserve hue above 100%"),
+            T("Évite la dérive des couleurs vives vers le jaune quand la luminosité dépasse 100 %", "Prevents bright colours shifting toward yellow above 100% brightness"),
+            !!S.preserveHue),
+        ),
+      ),
+    );
 
-      <h2>${T("Lampes individuelles", "Individual lights")}</h2>
-      <div class="card" id="lights-list"><p style="font-size:14px;margin:4px 0 0">${T("Chargement des lampes …", "Loading lights …")}</p></div>
-    </section>
+    const panelLights = el("section", { id: "panel-lights", class: "tab-panel", role: "tabpanel", "aria-labelledby": "tab-lights", "data-panel": "lights", hidden: activeTab !== "lights" },
+      el("div", { class: "eyebrow" }, "AmbiHue Sync"),
+      el("h1", null, T("Lampes", "Lights")),
+      el("h2", null, T("Espace & téléviseur", "Area & TV")),
+      el("div", { class: "card" },
+        el("div", { class: "row" },
+          el("div", { class: "grow" }, T("Espace de divertissement", "Entertainment area"), el("small", null, String(S.areaName || "–"))),
+          el("button", { type: "button", class: "btn soft sm", id: "area" }, T("Modifier", "Change")),
+        ),
+        el("div", { class: "row" },
+          el("div", { class: "grow" }, T("Téléviseur", "TV"), el("small", null, `${Math.round(S.tvWidthCm / 2.214)}″`)),
+          el("button", { type: "button", class: "btn soft sm", id: "lights" }, T("Ajuster", "Adjust")),
+        ),
+      ),
+      el("h2", null, T("Lampes individuelles", "Individual lights")),
+      el("div", { class: "card", id: "lights-list" },
+        el("p", { style: { fontSize: "14px", margin: "4px 0 0" } }, T("Chargement des lampes …", "Loading lights …")),
+      ),
+    );
 
-    <section id="panel-system" class="tab-panel" role="tabpanel" aria-labelledby="tab-system" data-panel="system"${activeTab === "system" ? "" : " hidden"}>
-      <div class="eyebrow">AmbiHue Sync</div>
-      <h1>${T("Système", "System")}</h1>
-      <h2>${T("Outils & automatisation", "Tools & automation")}</h2>
-      <details id="diag-det"><summary>${T("Console de diagnostic", "Diagnostics console")}</summary>
-        <div class="det-body">
-          <div id="diag-content"><p style="font-size:14px;margin:4px 0 0">${T("Ouvrez pour charger les mesures en direct …", "Open to load live measurements …")}</p></div>
-          <div class="btn-row">
-            <button type="button" class="btn soft" id="btnDiagRefresh">${T("Actualiser", "Refresh")}</button>
-            <button type="button" class="btn soft" id="btnDiagCopy">${T("Copier le rapport", "Copy report")}</button>
-            <button type="button" class="btn soft" id="btnDiagReset">${T("Réinitialiser", "Reset")}</button>
-          </div>
-          <div id="diag-fb" class="fb" role="status"></div>
-        </div>
-      </details>
+    const panelSystem = el("section", { id: "panel-system", class: "tab-panel", role: "tabpanel", "aria-labelledby": "tab-system", "data-panel": "system", hidden: activeTab !== "system" },
+      el("div", { class: "eyebrow" }, "AmbiHue Sync"),
+      el("h1", null, T("Système", "System")),
+      el("h2", null, T("Outils & automatisation", "Tools & automation")),
+      el("details", { id: "diag-det" },
+        el("summary", null, T("Console de diagnostic", "Diagnostics console")),
+        el("div", { class: "det-body" },
+          el("div", { id: "diag-content" },
+            el("p", { style: { fontSize: "14px", margin: "4px 0 0" } }, T("Ouvrez pour charger les mesures en direct …", "Open to load live measurements …")),
+          ),
+          el("div", { class: "btn-row" },
+            el("button", { type: "button", class: "btn soft", id: "btnDiagRefresh" }, T("Actualiser", "Refresh")),
+            el("button", { type: "button", class: "btn soft", id: "btnDiagCopy" }, T("Copier le rapport", "Copy report")),
+            el("button", { type: "button", class: "btn soft", id: "btnDiagReset" }, T("Réinitialiser", "Reset")),
+          ),
+          el("div", { id: "diag-fb", class: "fb", role: "status" }),
+        ),
+      ),
 
-      <details id="auto-det"><summary>${T("Générateur de raccourcis (POST /api/toggle)", "Shortcut generator (POST /api/toggle)")}</summary>
-        <div class="det-body">
-          <div class="auto-grid">
-            <div>
-              <label for="autoAction" class="field-lbl">${T("Action", "Action")}</label>
-              <select id="autoAction">
-                <option value="toggle">${T("Basculer Pause / Actif", "Toggle Pause / Active")}</option>
-                <option value="on">${T("Activer (reprendre)", "Turn on (resume)")}</option>
-                <option value="off">${T("Mettre en pause", "Pause")}</option>
-                <option value="ambilight">${T("Mode Avec Ambilight", "Mode With Ambilight")}</option>
-                <option value="always">${T("Mode Toujours", "Mode Always")}</option>
-                <option value="keep">${T("Appliquer seulement le profil", "Preset only (keep mode)")}</option>
-              </select>
-            </div>
-            <div>
-              <label for="autoPreset" class="field-lbl">${T("Profil optionnel", "Optional preset")}</label>
-              <select id="autoPreset">${autoPresetOptionsHtml("")}</select>
-            </div>
-          </div>
-          <div class="seg" id="autoFmt">
-            <button type="button" data-v="android" class="${autoFmt === "android" ? "on" : ""}">Android</button>
-            <button type="button" data-v="curl" class="${autoFmt === "curl" ? "on" : ""}">curl</button>
-            <button type="button" data-v="ha" class="${autoFmt === "ha" ? "on" : ""}">Home Assistant</button>
-          </div>
-          <pre class="code-box" id="autoCode"></pre>
-          <div class="btn-row">
-            <button type="button" class="btn soft" id="btnAutoCopy">${T("Copier", "Copy")}</button>
-            <button type="button" class="btn" id="btnAutoTest">${T("Tester maintenant", "Test now")}</button>
-          </div>
-          <div id="auto-fb" class="fb" role="status"></div>
-          <p style="font-size:13px;margin:8px 0 0">${T("Le jeton est transmis via l'en-tête <code>X-Token</code> (jamais dans l'URL). Pensez à mettre à jour vos raccourcis si vous régénérez le QR code.", "The token is sent via the <code>X-Token</code> header (never in the URL). Update your shortcuts if you regenerate the QR code.")}</p>
-        </div>
-      </details>
+      el("details", { id: "auto-det" },
+        el("summary", null, T("Générateur de raccourcis (POST /api/toggle)", "Shortcut generator (POST /api/toggle)")),
+        el("div", { class: "det-body" },
+          el("div", { class: "auto-grid" },
+            el("div", null,
+              el("label", { for: "autoAction", class: "field-lbl" }, T("Action", "Action")),
+              el("select", { id: "autoAction" },
+                el("option", { value: "toggle" }, T("Basculer Pause / Actif", "Toggle Pause / Active")),
+                el("option", { value: "on" }, T("Activer (reprendre)", "Turn on (resume)")),
+                el("option", { value: "off" }, T("Mettre en pause", "Pause")),
+                el("option", { value: "ambilight" }, T("Mode Avec Ambilight", "Mode With Ambilight")),
+                el("option", { value: "always" }, T("Mode Toujours", "Mode Always")),
+                el("option", { value: "keep" }, T("Appliquer seulement le profil", "Preset only (keep mode)")),
+              ),
+            ),
+            el("div", null,
+              el("label", { for: "autoPreset", class: "field-lbl" }, T("Profil optionnel", "Optional preset")),
+              el("select", { id: "autoPreset" }, autoPresetOptionNodes("")),
+            ),
+          ),
+          el("div", { class: "seg", id: "autoFmt" },
+            [["android", "Android"], ["curl", "curl"], ["ha", "Home Assistant"]].map(([v, label]) =>
+              el("button", { type: "button", "data-v": v, class: autoFmt === v ? "on" : "" }, label)),
+          ),
+          el("pre", { class: "code-box", id: "autoCode" }),
+          el("div", { class: "btn-row" },
+            el("button", { type: "button", class: "btn soft", id: "btnAutoCopy" }, T("Copier", "Copy")),
+            el("button", { type: "button", class: "btn", id: "btnAutoTest" }, T("Tester maintenant", "Test now")),
+          ),
+          el("div", { id: "auto-fb", class: "fb", role: "status" }),
+          el("p", { style: { fontSize: "13px", margin: "8px 0 0" } }, ...(fr
+            ? ["Le jeton est transmis via l'en-tête ", el("code", null, "X-Token"), " (jamais dans l'URL). Pensez à mettre à jour vos raccourcis si vous régénérez le QR code."]
+            : ["The token is sent via the ", el("code", null, "X-Token"), " header (never in the URL). Update your shortcuts if you regenerate the QR code."])),
+        ),
+      ),
 
-      <details><summary>${T("Sauvegarde & import JSON", "JSON backup & import")}</summary>
-        <div class="det-body">
-          <label for="jsonBox" class="field-lbl">${T("Configuration JSON (sans identifiants TV ni clés Hue)", "JSON configuration (excludes TV credentials and Hue keys)")}</label>
-          <textarea id="jsonBox" class="json-box" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder='{ "brightness": 1.35, "white_brightness": 0.30, ... }'></textarea>
-          <div class="btn-row">
-            <button type="button" class="btn soft" id="btnExport">${T("Exporter", "Export")}</button>
-            <button type="button" class="btn soft" id="btnCopy">${T("Copier", "Copy")}</button>
-            <button type="button" class="btn" id="btnImport">${T("Importer", "Import")}</button>
-          </div>
-          <div id="json-fb" class="fb" role="status"></div>
-          <p style="font-size:13px;margin:8px 0 0">${T("Compatible avec le format <code>prototype/config.json</code> (snake_case) et l'export Android (camelCase).", "Compatible with <code>prototype/config.json</code> (snake_case) and Android export (camelCase).")}</p>
-        </div>
-      </details>
+      el("details", null,
+        el("summary", null, T("Sauvegarde & import JSON", "JSON backup & import")),
+        el("div", { class: "det-body" },
+          el("label", { for: "jsonBox", class: "field-lbl" }, T("Configuration JSON (sans identifiants TV ni clés Hue)", "JSON configuration (excludes TV credentials and Hue keys)")),
+          el("textarea", { id: "jsonBox", class: "json-box", autocorrect: "off", autocapitalize: "none", spellcheck: "false", placeholder: '{ "brightness": 1.35, "white_brightness": 0.30, ... }' }),
+          el("div", { class: "btn-row" },
+            el("button", { type: "button", class: "btn soft", id: "btnExport" }, T("Exporter", "Export")),
+            el("button", { type: "button", class: "btn soft", id: "btnCopy" }, T("Copier", "Copy")),
+            el("button", { type: "button", class: "btn", id: "btnImport" }, T("Importer", "Import")),
+          ),
+          el("div", { id: "json-fb", class: "fb", role: "status" }),
+          el("p", { style: { fontSize: "13px", margin: "8px 0 0" } }, ...(fr
+            ? ["Compatible avec le format ", el("code", null, "prototype/config.json"), " (snake_case) et l'export Android (camelCase)."]
+            : ["Compatible with ", el("code", null, "prototype/config.json"), " (snake_case) and Android export (camelCase)."])),
+        ),
+      ),
 
-      <h2>${T("Connexions & accès", "Connections & access")}</h2>
-      <div class="card">
-        <div class="row"><div class="grow">Hue Bridge<small>${esc(S.bridgeIp || "–")}</small></div><button type="button" class="btn ghost sm" id="rehue">${T("Réappairer", "Re-pair")}</button></div>
-        <div class="row"><div class="grow">${T("Téléviseur", "TV")}<small>${S.tvPaired ? T("appairé", "paired") : "–"}</small></div><button type="button" class="btn ghost sm" id="retv">${T("Réappairer", "Re-pair")}</button></div>
-        <div class="row"><div class="grow">${T("Accès téléphone (QR code)", "Phone access (QR code)")}<small>${T("Révoquer les autres appareils connectés", "Revoke all other connected devices")}</small></div><button type="button" class="btn ghost sm" id="btnRotateToken">${T("Régénérer", "Regenerate")}</button></div>
-      </div>
-      <div id="conn-fb" class="fb" role="status"></div>
+      el("h2", null, T("Connexions & accès", "Connections & access")),
+      el("div", { class: "card" },
+        el("div", { class: "row" },
+          el("div", { class: "grow" }, "Hue Bridge", el("small", null, String(S.bridgeIp || "–"))),
+          el("button", { type: "button", class: "btn ghost sm", id: "rehue" }, T("Réappairer", "Re-pair")),
+        ),
+        el("div", { class: "row" },
+          el("div", { class: "grow" }, T("Téléviseur", "TV"), el("small", null, S.tvPaired ? T("appairé", "paired") : "–")),
+          el("button", { type: "button", class: "btn ghost sm", id: "retv" }, T("Réappairer", "Re-pair")),
+        ),
+        el("div", { class: "row" },
+          el("div", { class: "grow" }, T("Accès téléphone (QR code)", "Phone access (QR code)"),
+            el("small", null, T("Révoquer les autres appareils connectés", "Revoke all other connected devices"))),
+          el("button", { type: "button", class: "btn ghost sm", id: "btnRotateToken" }, T("Régénérer", "Regenerate")),
+        ),
+      ),
+      el("div", { id: "conn-fb", class: "fb", role: "status" }),
 
-      <h2>${T("Aide", "Help")}</h2>
-      ${faq()}
+      el("h2", null, T("Aide", "Help")),
+      faqNodes(),
 
-      <button type="button" class="btn danger" id="reset">${T("Tout réinitialiser", "Reset everything")}</button>
-      <footer>AmbiHue Sync ${esc(S.version)}<br>${T("Projet non officiel – non affilié à Philips, TP Vision ou Signify.", "Unofficial project – not affiliated with Philips, TP Vision or Signify.")}</footer>
-    </section>`, true);
+      el("button", { type: "button", class: "btn danger", id: "reset" }, T("Tout réinitialiser", "Reset everything")),
+      el("footer", null,
+        `AmbiHue Sync ${String(S.version ?? "")}`,
+        el("br"),
+        T("Projet non officiel – non affilié à Philips, TP Vision ou Signify.", "Unofficial project – not affiliated with Philips, TP Vision or Signify."),
+      ),
+    );
+
+    render([panelHome, panelColors, panelLights, panelSystem], true);
 
     const tabIcons = {
-      home: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/>',
-      colors: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2"/>',
-      lights: '<path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>',
-      system: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+      home: [["rect", { x: 3, y: 4, width: 18, height: 12, rx: 2 }], ["path", { d: "M8 20h8" }]],
+      colors: [["circle", { cx: 12, cy: 12, r: 4 }], ["path", { d: "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2" }]],
+      lights: [["path", { d: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z" }]],
+      system: [["circle", { cx: 12, cy: 12, r: 3 }], ["path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" }]],
     };
     const tabLabels = {
       home: T("Accueil", "Home"),
@@ -1981,11 +2246,16 @@ const screens = {
     };
     if ($tabbar) {
       $tabbar.setAttribute("aria-label", T("Navigation principale", "Main navigation"));
-      $tabbar.innerHTML = `<div class="tabbar-in">${TABS.map(id =>
-        `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-selected="${activeTab === id ? "true" : "false"}" tabindex="${activeTab === id ? "0" : "-1"}">` +
-        `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${tabIcons[id]}</svg>` +
-        `<span>${tabLabels[id]}</span></button>`
-      ).join("")}</div>`;
+      $tabbar.replaceChildren(
+        el("div", { class: "tabbar-in" },
+          TABS.map(id => el("button", { type: "button", role: "tab", id: `tab-${id}`, "data-tab": id, "aria-selected": activeTab === id ? "true" : "false", tabindex: activeTab === id ? "0" : "-1" },
+            svgEl("svg", { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" },
+              tabIcons[id].map(([t, a]) => svgEl(t, a)),
+            ),
+            el("span", null, tabLabels[id]),
+          )),
+        ),
+      );
     }
 
     document.querySelectorAll("#mode button").forEach(b => b.onclick = async () => {
@@ -2345,11 +2615,16 @@ const SLIDERS = {
   nightWhiteScale:      { label: () => T("Luminosité nuit (blanc)", "Night white brightness"),   min: 0,   max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
 };
 
-function slider(key, rawVal) {
+function sliderNode(key, rawVal) {
   const c = SLIDERS[key];
   const val = c.scale === 1 ? Number(rawVal) : Math.round(Number(rawVal) * c.scale);
-  return `<div class="row" style="display:block"><div style="display:flex;gap:8px"><label class="grow" for="${key}">${c.label()}</label><span class="muted" id="${key}-v" style="font-variant-numeric:tabular-nums">${c.fmt(val)}</span></div>
-    <input type="range" id="${key}" min="${c.min}" max="${c.max}" step="${c.step}" value="${val}"></div>`;
+  return el("div", { class: "row", style: { display: "block" } },
+    el("div", { style: { display: "flex", gap: "8px" } },
+      el("label", { class: "grow", for: key }, c.label()),
+      el("span", { class: "muted", id: `${key}-v`, style: { fontVariantNumeric: "tabular-nums" } }, c.fmt(val)),
+    ),
+    el("input", { type: "range", id: key, min: c.min, max: c.max, step: c.step, value: val }),
+  );
 }
 function bindSliders() {
   const timersById = {};
@@ -2370,7 +2645,7 @@ function bindSliders() {
           await api("settings", { [r.id]: apiVal }).catch(() => {});
           await refresh().catch(() => {});
           const chips = document.getElementById("preset-chips");
-          if (chips) { chips.innerHTML = presetChipsHtml(); bindPresetChips(); }
+          if (chips) { chips.replaceChildren(...presetChipsNodes()); bindPresetChips(); }
           updateNightBadge();
           scheduleCurveUpdate();
         } finally {
@@ -2382,26 +2657,37 @@ function bindSliders() {
 }
 
 async function lightsForm(wizard) {
-  render(`<p><span class="spinner"></span></p>`);
+  render([el("p", null, el("span", { class: "spinner" }))]);
   const r = await api("strips").catch(() => ({ tv: {} }));
   await refresh();
   const tv = r.tv || {};
-  render(`${wizard ? progress("lights") + `<div class="eyebrow">${T("Étape 4 sur 5", "Step 4 of 5")}</div>` : ""}
-  <h1>${T("Téléviseur", "TV")}</h1>
-  <p>${T("C'est tout ce dont l'application a besoin. Les lumières utilisées et leur position proviennent de votre espace de divertissement dans l'application Hue.",
-         "That's all the app needs. Which lights take part and where they are comes from your entertainment area in the Hue app.")}</p>
-  <div class="card">
-    <div class="row"><div class="grow"><label for="inch">${T("Taille de l'écran", "Screen size")}</label>
-      <small>${tv.auto ? esc((tv.model || "").split("/")[0]) + " · " + T("détecté", "detected") : T("à renseigner", "please enter")}</small></div>
-      <input id="inch" class="short" type="number" inputmode="numeric" min="20" max="120" value="${Math.round(S.tvWidthCm / 2.214)}"> ″</div>
-    ${wizard ? "" : `<div class="row"><div class="grow"><label for="flipRight">${T("Inverser le bord droit", "Invert right edge")}</label>
-      <small>${T("Si le haut et le bas sont inversés à droite", "If top/bottom are swapped on the right")}</small></div>
-      <label class="switch"><input id="flipRight" type="checkbox" ${S.flipRight ? "checked" : ""}><span></span></label></div>
-    ${S.hasBottom === false ? "" : `<div class="row"><div class="grow"><label for="flipBottom">${T("Inverser le bord bas", "Invert bottom edge")}</label>
-      <small>${T("Ambilight 4 côtés : si la gauche et la droite sont inversées en bas", "4-sided Ambilight: if left/right are swapped at the bottom")}</small></div>
-      <label class="switch"><input id="flipBottom" type="checkbox" ${S.flipBottom ? "checked" : ""}><span></span></label></div>`}`}
-  </div>
-  <button type="button" class="btn" id="save">${wizard ? T("Continuer", "Continue") : T("Terminé", "Done")}</button>`);
+  render([
+    ...(wizard ? [progress("lights"), el("div", { class: "eyebrow" }, T("Étape 4 sur 5", "Step 4 of 5"))] : []),
+    el("h1", null, T("Téléviseur", "TV")),
+    el("p", null, T("C'est tout ce dont l'application a besoin. Les lumières utilisées et leur position proviennent de votre espace de divertissement dans l'application Hue.",
+      "That's all the app needs. Which lights take part and where they are comes from your entertainment area in the Hue app.")),
+    el("div", { class: "card" },
+      el("div", { class: "row" },
+        el("div", { class: "grow" },
+          el("label", { for: "inch" }, T("Taille de l'écran", "Screen size")),
+          el("small", null, tv.auto ? `${String(tv.model || "").split("/")[0]} · ${T("détecté", "detected")}` : T("à renseigner", "please enter")),
+        ),
+        el("input", { id: "inch", class: "short", type: "number", inputmode: "numeric", min: 20, max: 120, value: Math.round(S.tvWidthCm / 2.214) }),
+        " ″",
+      ),
+      ...(!wizard ? [
+        switchRow("flipRight", T("Inverser le bord droit", "Invert right edge"),
+          T("Si le haut et le bas sont inversés à droite", "If top/bottom are swapped on the right"),
+          !!S.flipRight),
+        ...(S.hasBottom === false ? [] : [
+          switchRow("flipBottom", T("Inverser le bord bas", "Invert bottom edge"),
+            T("Ambilight 4 côtés : si la gauche et la droite sont inversées en bas", "4-sided Ambilight: if left/right are swapped at the bottom"),
+            !!S.flipBottom),
+        ]),
+      ] : []),
+    ),
+    el("button", { type: "button", class: "btn", id: "save" }, wizard ? T("Continuer", "Continue") : T("Terminé", "Done")),
+  ]);
   on("flipRight", "change", e => api("settings", { flipRight: e.target.checked }));
   on("flipBottom", "change", e => api("settings", { flipBottom: e.target.checked }));
   on("save", "click", async () => {
@@ -2415,7 +2701,15 @@ async function lightsForm(wizard) {
 /* ---------- start ---------- */
 (async () => {
   if (!token) return noToken();
-  try { await refresh(); } catch (e) { if (e.message !== "token") render(`<h1>${T("Téléviseur inaccessible", "TV not reachable")}</h1><p>${T("Votre téléphone est-il sur le même Wi-Fi ?", "Is your phone on the same Wi-Fi?")}</p>`); return; }
+  try { await refresh(); } catch (e) {
+    if (e.message !== "token") {
+      render([
+        el("h1", null, T("Téléviseur inaccessible", "TV not reachable")),
+        el("p", null, T("Votre téléphone est-il sur le même Wi-Fi ?", "Is your phone on the same Wi-Fi?")),
+      ]);
+    }
+    return;
+  }
   if (S.ready) go("settings");
   else if (!S.huePaired && !S.tvPaired) go("welcome");
   else if (!S.huePaired) go("bridge");
