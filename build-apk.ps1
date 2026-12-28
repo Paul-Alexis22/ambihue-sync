@@ -29,6 +29,18 @@ $env:ANDROID_HOME = $SdkRoot
 $env:ANDROID_SDK_ROOT = $SdkRoot
 $SdkManager = Join-Path $SdkRoot 'cmdline-tools\latest\bin\sdkmanager.bat'
 
+function Assert-FileSha256 {
+    param([string]$Path, [string]$ExpectedSha256)
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLowerInvariant()
+    if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
+        Remove-Item -Force $Path -ErrorAction SilentlyContinue
+        throw "Integrite SHA-256 invalide pour $Path (attendu=$ExpectedSha256, obtenu=$actual)"
+    }
+}
+
+$CmdToolsSha256 = '4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862'
+$Gradle89Sha256 = 'd725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab'
+
 if (-not (Test-Path $SdkManager)) {
     Write-Host "[2/5] Telechargement des Android Command-Line Tools officiels (Google)..."
     New-Item -ItemType Directory -Force -Path (Join-Path $SdkRoot 'cmdline-tools') | Out-Null
@@ -37,6 +49,7 @@ if (-not (Test-Path $SdkManager)) {
     if (Test-Path $CmdExtract) { Remove-Item -Recurse -Force $CmdExtract }
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip' -OutFile $CmdZip
+    Assert-FileSha256 -Path $CmdZip -ExpectedSha256 $CmdToolsSha256
     [System.IO.Compression.ZipFile]::ExtractToDirectory($CmdZip, $CmdExtract)
     Move-Item -Force (Join-Path $CmdExtract 'cmdline-tools') (Join-Path $SdkRoot 'cmdline-tools\latest')
     Remove-Item -Force $CmdZip -ErrorAction SilentlyContinue
@@ -72,6 +85,7 @@ if (-not (Test-Path $GradleBin)) {
     New-Item -ItemType Directory -Force -Path $GradleRoot | Out-Null
     $GradleZip = Join-Path $env:TEMP 'gradle-8.9-bin.zip'
     Invoke-WebRequest -Uri 'https://services.gradle.org/distributions/gradle-8.9-bin.zip' -OutFile $GradleZip
+    Assert-FileSha256 -Path $GradleZip -ExpectedSha256 $Gradle89Sha256
     [System.IO.Compression.ZipFile]::ExtractToDirectory($GradleZip, $GradleRoot)
     Remove-Item -Force $GradleZip -ErrorAction SilentlyContinue
 } else {

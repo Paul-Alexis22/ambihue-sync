@@ -14,12 +14,12 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("VERSION_NAME") ?: "0.8.0"
+        versionName = System.getenv("VERSION_NAME") ?: "0.7.2"
     }
 
     signingConfigs {
         create("release") {
-            // 1. CI provides a keystore via env vars; 2. local fork can use keystore.properties; 3. fallback to debug key.
+            // 1. CI provides a keystore via env vars; 2. local fork can use keystore.properties; 3. fallback to debug key (unless REQUIRE_RELEASE_SIGNING=true).
             val ksEnv = System.getenv("SIGNING_KEYSTORE")
             val propFile = rootProject.file("keystore.properties")
             val props = Properties().apply {
@@ -38,7 +38,10 @@ android {
                 keyAlias = props.getProperty("keyAlias")
                 keyPassword = props.getProperty("keyPassword")
                 storeType = props.getProperty("storeType", "pkcs12")
+            } else if (System.getenv("REQUIRE_RELEASE_SIGNING") == "true") {
+                throw GradleException("Release signing keystore is required (SIGNING_KEYSTORE or keystore.properties missing).")
             } else {
+                logger.warn("WARNING: Signing release APK with fallback debug keystore (no SIGNING_KEYSTORE or keystore.properties).")
                 initWith(getByName("debug"))
             }
         }
@@ -46,7 +49,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -56,7 +64,14 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+        resources.excludes += setOf(
+            "META-INF/versions/*/OSGI-INF/MANIFEST.MF",
+            "META-INF/LICENSE.md",
+            "META-INF/NOTICE.md",
+            "META-INF/*.SF",
+            "META-INF/*.DSA",
+            "META-INF/*.RSA",
+        )
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
@@ -64,9 +79,9 @@ android {
 }
 
 dependencies {
-    implementation("com.google.zxing:core:3.5.3")
-    implementation("org.bouncycastle:bctls-jdk18on:1.78.1")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("com.google.zxing:core:3.6.0")
+    implementation("org.bouncycastle:bctls-jdk18on:1.87")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
 }

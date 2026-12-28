@@ -28,19 +28,22 @@ class Hue(
     var appKey: String? = null,
     private val port: Int = 443,
     private val scheme: String = "https",
+    certPin: String? = null,
+    onCertPin: ((String) -> Unit)? = null,
 ) {
 
     data class Resp(val code: Int, val body: String)
 
     private val cleanIp: String = ip.trim().substringBefore('%').removeSurrounding("[", "]")
     private fun hostForUrl(): String = if (':' in cleanIp) "[$cleanIp]" else cleanIp
+    private val sslFactory by lazy { Net.sslFactoryPinned(certPin, onCertPin) }
 
     fun req(method: String, path: String, body: String? = null, close: Boolean = false): Resp {
         val portPart = if ((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) "" else ":$port"
         val c = URL("$scheme://${hostForUrl()}$portPart$path").openConnection() as HttpURLConnection
         try {
             if (c is HttpsURLConnection) {
-                c.sslSocketFactory = Net.sslFactory
+                c.sslSocketFactory = sslFactory
                 c.hostnameVerifier = Net.anyHost
             }
             c.connectTimeout = 4000; c.readTimeout = 4000
@@ -330,7 +333,8 @@ class Hue(
                             val addrs = if (android.os.Build.VERSION.SDK_INT >= 34) si.hostAddresses else listOfNotNull(si.host)
                             val best = addrs.firstOrNull { it is java.net.Inet4Address } ?: addrs.firstOrNull()
                             val h = best?.hostAddress?.substringBefore('%')
-                            if (h != null && found.compareAndSet(null, h)) latch.countDown()
+                            val safeIp = h?.takeIf { Net.isLocalLanIpLiteral(it) }?.let { Net.normalizeIpLiteral(it) }
+                            if (safeIp != null && found.compareAndSet(null, safeIp)) latch.countDown()
                             resolving.set(false)
                         }
                     })
@@ -358,7 +362,7 @@ class Hue(
                     if (c.responseCode !in 200..299) return@runCatching null
                     val text = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val ip = JSONArray(text).optJSONObject(0)?.optString("internalipaddress")
-                    ip?.takeIf { Net.isLocalIpLiteral(it) }?.let { Net.normalizeIpLiteral(it) }
+                    ip?.takeIf { Net.isLocalLanIpLiteral(it) }?.let { Net.normalizeIpLiteral(it) }
                 } finally {
                     runCatching { c.disconnect() }
                 }
@@ -386,12 +390,11 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
             override fun getSupportedCipherSuites(): IntArray = intArrayOf(
                 CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256,
                 CipherSuite.TLS_PSK_WITH_AES_256_GCM_SHA384,
-                CipherSuite.TLS_PSK_WITH_AES_128_CBC_SHA256
             )
         }
         snapshot = runCatching { hue.snapshot(area) }.getOrNull()
         val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"), close = true)
-        if (r.code !in 200..299) throw IllegalStateException("start streaming: ${r.code} ${r.body}")
+        if (r.code !in 200..299) throw IllegalStateException("start streaming failed (HTTP ${r.code})")
         try {
             Thread.sleep(200)
             // the bridge opens its DTLS port a moment after "start" – retry the handshake a few times

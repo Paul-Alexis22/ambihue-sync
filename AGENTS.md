@@ -6,7 +6,7 @@ Concise onboarding guide for AI coding assistants starting from a blank conversa
 
 - **What it is:** AmbiHue Sync is a lightweight Android TV / Google TV app (Kotlin, `minSdk 26`, `targetSdk 34`, JDK 17) for Philips Ambilight TVs. It reads Ambilight edge colours directly from the TV over the local Philips JointSpace API and streams them to Philips Hue lights using Hue Entertainment API v2 (DTLS 1.2 PSK over UDP 2100) plus optional CLIP v2 REST updates for 5-point Gradient strips. **100% local LAN — no PC, no hub, no cloud.**
 - **Repository:** `Paul-Alexis22/ambihue-sync` (fork of `doc-clemens/ambihue-sync`). Active branch: `feature/adaptation`. Package: `io.github.doc_clemens.ambihue`.
-- **Release history:** `v0.1.0` (FR localization, prototype tuning, HTTPS safety), `v0.2.0` (presets, JSON export/import, per-light controls, OLED black floor, night mode, test suite), `v0.3.0` (diagnostics console, interactive response curve, preserve hue, Pause/Resume, PWA, QR token rotation), `v0.4.0` (security hardening, stability & hot-loop performance), `v0.5.0` (TV D-pad controls, `POST /api/toggle` + shortcut generator, `GET /api/live`, `POST /api/lights/identify`), `v0.5.1` (3D Hue `(x, y, z)` coords + top-down view), `v0.5.2` (**Salon 2.5D** visualizer, watched-only automatic live Hue layout refresh, `channel_id`-ordered multi-segment strips, French changelog & `AGENTS.md`), `v0.6.0` (4-tab bottom navigation bar, Ambilight Cinema theme with live dual-tone `.ambi-aura` backdrop, watched-only tab polling), `v0.7.0` (faithful 4-view Salon 2.5D with 2-layer static/dynamic SVG caching, hybrid fixture anchoring, and delegated identify handlers), and `v0.7.1` (zero-`.innerHTML` DOM/SVG security hardening across the entire embedded web UI, CSP `require-trusted-types-for 'script'`, and static anti-XSS tests).
+- **Release history:** `v0.1.0` (FR localization, prototype tuning, HTTPS safety), `v0.2.0` (presets, JSON export/import, per-light controls, OLED black floor, night mode, test suite), `v0.3.0` (diagnostics console, interactive response curve, preserve hue, Pause/Resume, PWA, QR token rotation), `v0.4.0` (security hardening, stability & hot-loop performance), `v0.5.0` (TV D-pad controls, `POST /api/toggle` + shortcut generator, `GET /api/live`, `POST /api/lights/identify`), `v0.5.1` (3D Hue `(x, y, z)` coords + top-down view), `v0.5.2` (**Salon 2.5D** visualizer, watched-only automatic live Hue layout refresh, `channel_id`-ordered multi-segment strips, French changelog & `AGENTS.md`), `v0.6.0` (4-tab bottom navigation bar, Ambilight Cinema theme with live dual-tone `.ambi-aura` backdrop, watched-only tab polling), `v0.7.0` (faithful 4-view Salon 2.5D with 2-layer static/dynamic SVG caching, hybrid fixture anchoring, and delegated identify handlers), `v0.7.1` (zero-`.innerHTML` DOM/SVG security hardening across the entire embedded web UI, CSP `require-trusted-types-for 'script'`, and static anti-XSS tests), and `v0.7.2` (full security audit remediation: TOFU TLS SHA-256 cert pinning, Android Keystore AES-256-GCM secret encryption, anti-DNS-Rebinding `Host`/`Origin`/source-IP guards, header-only `X-Token` & `#t=` QR fragment, Slowloris deadline + per-IP cap + LRU rate-limiter, stricter SSRF/preset/light bounds, R8 minification & log stripping, BouncyCastle 1.87/ZXing 3.6.0/org.json 20261213 updates, and SHA-pinned least-privilege CI).
 - **Owner preferences & rules:**
   - Respond in clear, concise **French** (limit technical jargon when explaining user-facing features). UI is bilingual FR/EN (auto-detected). `README.md` is in French.
   - **No Apple ecosystem:** the owner does not use Apple products. Do not propose or mention iOS, Siri, HomeKit, macOS, or `brew`. Automation/shortcuts target **Android**, **Home Assistant**, and `curl`; install docs cover Windows/Linux ADB.
@@ -15,43 +15,44 @@ Concise onboarding guide for AI coding assistants starting from a blank conversa
 ## 2. Repository Map
 
 ```text
-.github/workflows/build.yml                 # CI: testReleaseUnitTest, lintRelease, assembleRelease, tag v* release
+.github/workflows/build.yml                 # CI: SHA-pinned actions, contents: read, release job, test/lint/assemble
 README.md                                   # French docs & release-by-release changelog
 AGENTS.md                                   # This file
-build-apk.ps1                               # Optional Windows local build script
+build-apk.ps1                               # Optional Windows local build script (with SHA-256 verification)
 prototype/                                  # Legacy Python reference (ambihue.py, hue.py, philips_tv.py)
 docs/screenshots/                           # TV & phone UI screenshots used by README.md
 android/
   settings.gradle.kts                       # DO NOT MODIFY in repo
-  app/build.gradle.kts                      # Dependencies: zxing, bctls/bcprov 1.78.1, junit 4.13.2, org.json
-  app/src/main/AndroidManifest.xml          # Foreground service (specialUse), TV launcher
+  app/build.gradle.kts                      # R8 release minification; zxing 3.6.0, bctls/bcprov 1.87, junit 4.13.2, org.json 20261213
+  app/proguard-rules.pro                    # R8 keep rules (BouncyCastle DTLS PSK) + release Log.v/d/i stripping
+  app/src/main/AndroidManifest.xml          # Least-privilege perms (INTERNET, FOREGROUND_SERVICE, RECEIVE_BOOT_COMPLETED), TV launcher
   app/src/main/res/xml/backup_rules.xml     # Excludes sensitive prefs from Android Auto Backup
   app/src/main/res/xml/data_extraction_rules.xml
   app/src/main/assets/web/index.html        # Single-file embedded phone UI (wizard, 4-tab Ambilight settings, curve, Salon 2.5D)
   app/src/main/java/io/github/doc_clemens/ambihue/
-    MainActivity.kt                         # TV screen: QR code + 3 D-pad buttons (Pause/Resume, Preset, 2-step QR rotate)
+    MainActivity.kt                         # TV screen: QR code (#t= fragment) + 3 D-pad buttons (Pause/Resume, Preset, 2-step QR rotate)
     SyncService.kt                          # Foreground service, reader thread, ambihue-layout watcher, DTLS/REST loop
-    JointSpace.kt                           # Philips TV HTTPS API (pairing, topology, processed/measured colour layers)
-    Hue.kt                                  # Hue bridge REST (CLIP v2), Hue.area(id), HueStream (DTLS 1.2 PSK)
+    JointSpace.kt                           # Philips TV HTTPS API (TOFU TLS pin, read-first pairing, processed/measured layers)
+    Hue.kt                                  # Hue bridge REST (CLIP v2, TOFU TLS pin), Hue.area(id), HueStream (DTLS 1.2 PSK GCM-only)
     Mapper.kt                               # Spatial mapping from Ambilight zones to Hue channel positions & strip extents
     Gradient.kt                             # GradientDriver (5-point REST updates in "precise" mode)
-    Tuning.kt                               # PrefClassifier, NightSchedule, LightControl, Presets, ConfigCodec
+    Tuning.kt                               # PrefClassifier, NightSchedule, LightControl (bounded), Presets (validated IDs), ConfigCodec
     LiveVisualizer.kt                       # Thread-safe live snapshot store, 3D coords, detectLayoutChange, identify overlay
     Diagnostics.kt                          # Live metrics (read/change/send FPS, latency, recent errors)
-    WebConfig.kt                            # Embedded LAN HTTP server, CSP SHA-256, auth, REST API routes
-    Prefs.kt                                # SharedPreferences wrapper (CSPRNG token, pairing, tuning, presets, night mode)
-    Net.kt                                  # TLS helper, local-IP SSRF guard (isLocalIpLiteral), Net.t(fr, en)
+    WebConfig.kt                            # Embedded LAN HTTP server (Host/Origin/IP guards, Slowloris/rate-limit, CSP SHA-256, REST)
+    Prefs.kt                                # SharedPreferences + AndroidKeyStore AES-256-GCM SecretCipher, cert pins, tuning, presets
+    Net.kt                                  # TOFU TLS cert pinning, local/LAN SSRF guards (isLocalIpLiteral, isLocalLanIpLiteral), Net.t
     TvInfo.kt                               # TV model detection & screen-width estimation
   app/src/test/java/io/github/doc_clemens/ambihue/
     DiagnosticsTest.kt
-    HueIntegrationTest.kt
+    HueIntegrationTest.kt                   # Hue REST/DTLS, isLocalLanIpLiteral, live TLS TOFU cert pinning loopback test
     InMemorySharedPreferences.kt
-    JointSpaceIntegrationTest.kt
+    JointSpaceIntegrationTest.kt            # JointSpace pairing (read-first + fallback), topology, layers
     LiveVisualizerTest.kt                   # Live snapshots, 3D extraction, identify, layout change, Hue.area loopback test
     PipelineIntegrationTest.kt
     SmootherTest.kt
-    TuningUnitTest.kt
-    WebConfigIntegrationTest.kt             # Auth, CSP, SSRF/Fetch Metadata, /api/live, /api/toggle, /api/lights/identify
+    TuningUnitTest.kt                       # Tuning, AesGcmSecretCipher + plaintext migration, preset ID & light-patch bounds
+    WebConfigIntegrationTest.kt             # Auth, CSP/Trusted Types, DNS Rebinding, Origin, Slowloris, rate-limit, API routes
 ```
 
 ## 3. Architecture & Data Flow
@@ -70,7 +71,7 @@ android/
      - `TOPOLOGY_CHANGED` (channels added, removed, or IDs swapped) → sets `sessionDirty = true` to restart the session cleanly.
      - `NONE` → no-op.
 3. **Embedded phone UI (`WebConfig.kt` + `index.html`):**
-   - Served over HTTP on the LAN; requires the secret QR token (`?t=...` saved to `localStorage`, sent via `X-Token`).
+   - Served over HTTP on the LAN; requires the secret QR token (`#t=...` fragment scrubbed to `/` and saved to `localStorage`, sent via header-only `X-Token` on `/api/*`).
    - Organized as a **4-tab fixed bottom bar** (`#tabbar` outside `<main>`, `role="tablist"` with roving `tabindex` & `ArrowLeft`/`ArrowRight`/`Home`/`End` support): **Accueil** (`home`), **Couleurs** (`colors`), **Lampes** (`lights`), and **Système** (`system`); hidden on wizard screens.
    - **Ambilight Cinema styling:** deep obsidian dark (`#0b0d14` / `#141824`) + crisp light (`#f4f6fa` / `#ffffff`), luminous cyan-azure accent (`#2bb8ff` / `#0074cc`), 2 px `--ambi-grad` spectrum hairline on the bottom bar, Ambilight gradient response curve (`#curve-ambi`), and subtle `.ambi-aura` dual-tone top wall-wash synced live to TV left/right edges while on `home`.
    - **Watched-only tab polling:** `liveTimer` (`/api/live` every 450 ms) runs **only** while on `home` and `!document.hidden` (stopping immediately on tab switch / backgrounding and discarding stale in-flight responses so `ambihue-layout` stays idle); `diagTimer` runs only on `system` when `#diag-det` is open and visible; `lights` auto-loads `/api/lights` on first visit.
@@ -91,9 +92,11 @@ android/
   - `LIVE_FIXTURE_ANCHORS` snaps the 4 known wall-fixture bulbs onto their physical sockets only while in their expected zone, automatically detaching to live 3D Hue `(x, y, z)` coordinates (with vertical height stem & floor anchor) whenever moved or on any other setup.
   - Multi-segment strips sort by numeric `channel_id` first (falling back to `x`) so vertical (Signe), side-wall, and U-shaped strips never zig-zag.
 - **Security invariants (do not weaken):**
-  - SSRF local-IP checks via `Net.isLocalIpLiteral` and path-safety checks in `Hue.area(id)`.
-  - Synchronized CSPRNG token rotation, `Sec-Fetch-Site` cross-site blocking, strict HTTP methods (`405` + `Allow`), header/body size limits (`413`), bounded executor pool, and Android backup exclusions.
-  - All dynamic UI text in `index.html` must pass through `textContent` / `createTextNode` / `setAttribute` (never HTML-string parsing).
+  - **TOFU TLS pinning & DTLS:** Never restore blanket `trustAll` TLS sockets; Philips TV and Hue bridge HTTPS use `Net.sslFactoryPinned` (SHA-256 TOFU pin persisted in `Prefs`, constant-time check via `MessageDigest.isEqual`); `HueStream` allows AEAD `GCM` cipher suites only (no `CBC`).
+  - **At-rest secret encryption:** `tv_user`, `tv_pass`, `app_key`, `client_key`, and `web_token` are encrypted via `AesGcmSecretCipher` (`AndroidKeyStore` alias `"ambihue_prefs_v1"`, `"enc:v1:"` prefix, transparent migration of legacy plaintext); Android Auto Backup excludes prefs.
+  - **SSRF & validation:** Local-LAN checks via `Net.isLocalLanIpLiteral` (excluding loopback `127.0.0.1`/`::1` and cloud metadata `169.254.169.254`) for Hue discovery/pairing, `Net.isLocalIpLiteral` for incoming web peers, path-safety checks in `Hue.area(id)`, `CUSTOM_ID_REGEX` on imported presets, and `MAX_LIGHTS`/`MAX_LIGHT_NAME_LEN` bounds in `LightControl.mergeLightPatch`.
+  - **HTTP server hardening (`WebConfig.kt`):** Public IP peer rejection, `Host` anti-DNS-Rebinding validation (`421`), `Origin` validation + strict `Sec-Fetch-Site` (`same-origin`/`none` only, blocking `same-site`/`cross-site`), header-only `X-Token` on `/api/*` (`#t=` QR fragment), global Slowloris request deadline (`408`), per-IP concurrent socket cap (`8`) + bounded pool (`16`), bounded LRU `SlidingWindowLimiter` (`429` on auth failures and expensive routes), strict HTTP methods (`405` + `Allow`), and header/body size limits (`413`).
+  - **DOM & command safety:** All dynamic UI text in `index.html` must pass through `textContent` / `createTextNode` / `setAttribute` (never HTML-string parsing), and `updateAutomationSnippet()` must escape `curl` (`escSh`) and Home Assistant YAML (`escYamlSingle`, `escDq`) outputs.
 - **Performance & formatting:**
   - Keep `LiveVisualizer` zero-allocation when unwatched or not identifying, and preserve the 2-layer static/dynamic SVG cache in `index.html`.
   - Use `Locale.US` for numeric formatting and serialization.
@@ -107,6 +110,6 @@ Run from `android/` (requires JDK 17 and Android SDK 34):
 gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
 ```
 
-- **Current baseline:** `80/80` unit & integration tests passing, `0` lint errors (`16` pre-existing warnings), release APK written to `android/app/build/outputs/apk/release/app-release.apk`.
-- **Release signing & CI:** `.github/workflows/build.yml` builds on pushes to `main` / `feature/adaptation` and tags `v*`, attaches `AmbiHueSync.apk` to GitHub Releases on `v*` tags, and reads optional `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD` env vars (falls back to a debug key locally / on forks).
+- **Current baseline:** `86/86` unit & integration tests passing, `0` lint errors, R8 minified & resource-shrunk release APK (~696 KB) written to `android/app/build/outputs/apk/release/app-release.apk`.
+- **Release signing & CI:** `.github/workflows/build.yml` pins all actions by full commit SHA with top-level `permissions: contents: read`, builds on pushes/PRs to `main` / `feature/adaptation` and tags `v*`, isolates GitHub Release publishing (`AmbiHueSync.apk` on `v*` tags) in a dedicated `release` job (`permissions: contents: write`), and reads optional `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD` env vars (emitting a loud `::warning::` on debug fallback, or failing fast when repo variable `REQUIRE_RELEASE_SIGNING == 'true'`).
 - **When editing `index.html`:** verify strictly `1 <script>` / `1 </script>`, `0` inline `on*=` attributes, `0` DOM XSS sinks (`.innerHTML`/`.outerHTML`/`insertAdjacentHTML`/`DOMParser`/`document.write`/`eval`/`new Function`), `0` Apple references, JS syntax via `node` / `vm.Script`, zero Trusted Types violations under `WebConfig` CSP, verbatim trailing-space names, 4-tab bottom bar + keyboard navigation + watched-only `liveTimer`/`diagTimer` polling, `.ambi-aura` live updates/reset, 2-layer static DOM identity across ticks, and Salon 2.5D behaviour (`iso`, `threeq`, `front`, `room`, dynamic moves, multi-segment strips, disabled lamps, idle/waiting states).

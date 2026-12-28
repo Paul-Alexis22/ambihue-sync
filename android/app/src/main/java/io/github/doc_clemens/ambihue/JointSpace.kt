@@ -22,6 +22,8 @@ class JointSpace(
     var pass: String? = null,
     private val port: Int = 1926,
     private val scheme: String = "https",
+    certPin: String? = null,
+    onCertPin: ((String) -> Unit)? = null,
 ) {
 
     data class Resp(val code: Int, val body: String) {
@@ -35,6 +37,7 @@ class JointSpace(
     private var nc = 0
     private var cachedHa1Key: String? = null
     private var cachedHa1: String? = null
+    private val sslFactory by lazy { Net.sslFactoryPinned(certPin, onCertPin) }
 
     fun get(path: String) = request("GET", path, null)
     fun post(path: String, body: JSONObject) = request("POST", path, body.toString())
@@ -45,7 +48,7 @@ class JointSpace(
         val c = URL("$scheme://${hostForUrl()}:$port$uri").openConnection() as HttpURLConnection
         try {
             if (c is HttpsURLConnection) {
-                c.sslSocketFactory = Net.sslFactory
+                c.sslSocketFactory = sslFactory
                 c.hostnameVerifier = Net.anyHost
             }
             c.connectTimeout = 3000
@@ -119,17 +122,24 @@ class JointSpace(
         .put("device_name", "AmbiHueSync").put("device_os", "Android").put("app_name", "AmbiHueSync")
         .put("type", "native").put("app_id", "app.id").put("id", id)
 
-    /** Step 1: the TV shows a 4-digit PIN for ~60 s. */
+    /** Step 1: the TV shows a 4-digit PIN for ~60 s. Tries least-privilege ["read"] first. */
     fun pairRequest(): Pending {
         val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         val id = buildString(16) {
             repeat(16) { append(chars[Net.secureRandom.nextInt(chars.length)]) }
         }
         user = null
-        val r = post("pair/request", JSONObject().put("scope", JSONArray(listOf("read", "write", "control"))).put("device", device(id)))
-        val j = r.json() ?: throw IllegalStateException("pair/request ${r.code}: ${r.body}")
-        if (!j.has("auth_key")) throw IllegalStateException("pair/request: ${r.body}")
-        return Pending(id, j.getString("auth_key"), j.getLong("timestamp"))
+        val scopesToTry = listOf(listOf("read"), listOf("read", "write", "control"))
+        var lastCode = -1
+        for (scope in scopesToTry) {
+            val r = post("pair/request", JSONObject().put("scope", JSONArray(scope)).put("device", device(id)))
+            lastCode = r.code
+            val j = r.json()
+            if (r.code == 200 && j != null && j.has("auth_key") && j.has("timestamp")) {
+                return Pending(id, j.getString("auth_key"), j.getLong("timestamp"))
+            }
+        }
+        throw IllegalStateException("pair/request failed (HTTP $lastCode)")
     }
 
     /** Step 2: sign timestamp+PIN with the shared Philips key (public, from the Pylips project). */
@@ -171,7 +181,7 @@ class JointSpace(
         styleNodesByHost[host]?.let { return it }
         val r = get("menuitems/settings/structure")
         val root = r.json()?.optJSONObject("node")
-        if (root == null) { debug("structure: ${r.code} ${r.body.take(120)}"); return null }
+        if (root == null) { debug("structure HTTP ${r.code}"); return null }
         fun find(n: JSONObject, ctx: String): JSONObject? {
             if (n.optString("context") == ctx) return n
             val kids = n.optJSONObject("data")?.optJSONArray("nodes") ?: return null
@@ -208,7 +218,7 @@ class JointSpace(
     }
 
     private fun debug(msg: String) {
-        if (msg != lastDebug) { lastDebug = msg; android.util.Log.i("AmbiHue", "tv: $msg") }
+        if (msg != lastDebug) { lastDebug = msg; android.util.Log.d("AmbiHue", "tv: $msg") }
     }
 
     companion object {

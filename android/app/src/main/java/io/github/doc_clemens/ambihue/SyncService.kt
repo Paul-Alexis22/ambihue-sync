@@ -107,11 +107,11 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         while (running.get()) {
             try {
                 if (!prefs.ready || prefs.mode == "off" || !screenOn.get()) { status.set(Status.IDLE); sleep(2000); continue }
-                val tv = JointSpace(prefs.tvHost, prefs.tvUser, prefs.tvPass)
+                val tv = JointSpace(prefs.tvHost, prefs.tvUser, prefs.tvPass, certPin = prefs.tvCertPin, onCertPin = { prefs.tvCertPin = it })
                 if (prefs.mode == "ambilight" && !ambilightOn(tv)) { status.set(Status.WAITING); sleep(1500); continue }
                 streamSession(tv)
             } catch (e: Exception) {
-                Log.w(TAG, "sync error", e)
+                Log.w(TAG, "sync error: ${e.javaClass.simpleName}")
                 val msg = e.message ?: e.javaClass.simpleName
                 status.set(Status.ERROR); lastError.set(msg)
                 diagnostics.recordReconnect(msg)
@@ -205,7 +205,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     private fun streamSession(tv: JointSpace) {
         val bridgeIp = prefs.bridgeIp?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue bridge IP missing")
         val areaId = prefs.areaId?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("entertainment area not configured")
-        val hue = Hue(bridgeIp, prefs.appKey)
+        val hue = Hue(bridgeIp, prefs.appKey, certPin = prefs.hueCertPin, onCertPin = { prefs.hueCertPin = it })
         val area = hue.areas().firstOrNull { it.id == areaId } ?: throw IllegalStateException("entertainment area not found")
         val out = Output(hue, area)
         val names = out.names
