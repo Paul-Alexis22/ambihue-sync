@@ -177,6 +177,109 @@ class HueIntegrationTest {
         for (bad in listOf(null, "", "8.8.8.8", "1.1.1.1", "0.0.0.0", "224.0.0.1", "999.1.1.1", "example.com", "192.168.1.1%bad/zone", "2001:db8::1")) {
             assertFalse("expected rejected: $bad", Net.isLocalIpLiteral(bad))
         }
+
+        // External LAN helper rejects loopback & cloud metadata in addition to public IPs
+        for (okLan in listOf("192.168.1.187", "10.0.0.5", "172.16.0.1", "fe80::1%wlan0", "[fd12:3456::1]")) {
+            assertTrue("expected local LAN: $okLan", Net.isLocalLanIpLiteral(okLan))
+        }
+        for (badLan in listOf("127.0.0.1", "::1", "169.254.169.254", "8.8.8.8", "0.0.0.0", "example.com")) {
+            assertFalse("expected non-LAN rejected: $badLan", Net.isLocalLanIpLiteral(badLan))
+        }
+    }
+
+    @Test
+    fun tofuCertPinningCapturesEnforcesAndRejectsMitmCert() {
+        fun startTlsMock(cn: String): Pair<javax.net.ssl.SSLServerSocket, java.io.File> {
+            val ksFile = java.io.File.createTempFile("ambihue-tls-$cn-", ".p12")
+            ksFile.delete()
+            val proc = ProcessBuilder(
+                "keytool", "-genkeypair",
+                "-keystore", ksFile.absolutePath,
+                "-storetype", "PKCS12",
+                "-storepass", "changeit",
+                "-keypass", "changeit",
+                "-alias", "test",
+                "-keyalg", "RSA",
+                "-keysize", "2048",
+                "-validity", "1",
+                "-dname", "CN=$cn",
+            ).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("keytool failed: $out", 0, proc.waitFor())
+            val ks = java.security.KeyStore.getInstance("PKCS12").apply {
+                ksFile.inputStream().use { load(it, "changeit".toCharArray()) }
+            }
+            val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()).apply {
+                init(ks, "changeit".toCharArray())
+            }
+            val ctx = javax.net.ssl.SSLContext.getInstance("TLS").apply {
+                init(kmf.keyManagers, null, Net.secureRandom)
+            }
+            val server = ctx.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val sock = runCatching { server.accept() }.getOrNull() ?: break
+                    runCatching {
+                        sock.soTimeout = 3000
+                        val ins = BufferedInputStream(sock.getInputStream())
+                        val b = ByteArrayOutputStream()
+                        while (true) {
+                            val ch = ins.read()
+                            if (ch < 0) break
+                            b.write(ch)
+                            val s = b.toString("UTF-8")
+                            if (s.endsWith("\r\n\r\n")) break
+                        }
+                        val resp = """{"data":[]}""".toByteArray(Charsets.UTF_8)
+                        sock.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${resp.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write(resp)
+                            flush()
+                        }
+                    }
+                    runCatching { sock.close() }
+                }
+            }
+            return server to ksFile
+        }
+
+        val (srvA, fileA) = startTlsMock("bridge-real")
+        val (srvB, fileB) = startTlsMock("bridge-mitm")
+        try {
+            // 1. Unpinned client without TOFU callback MUST reject self-signed server (no blanket trustAll)
+            var unpinnedRejected = false
+            try {
+                Hue("127.0.0.1", "k", port = srvA.localPort, scheme = "https").req("GET", "/clip/v2/resource/device", close = true)
+            } catch (_: javax.net.ssl.SSLHandshakeException) {
+                unpinnedRejected = true
+            }
+            assertTrue("expected unpinned HTTPS call to fail", unpinnedRejected)
+
+            // 2. TOFU pairing captures 64-hex SHA-256 fingerprint of server A
+            var capturedPin: String? = null
+            val hueTofu = Hue("127.0.0.1", "k", port = srvA.localPort, scheme = "https", onCertPin = { capturedPin = it })
+            assertEquals(200, hueTofu.req("GET", "/clip/v2/resource/device", close = true).code)
+            assertTrue("expected 64-hex SHA-256 pin, got: $capturedPin", capturedPin != null && Regex("^[0-9a-f]{64}$").matches(capturedPin!!))
+
+            // 3. Subsequent pinned client succeeds against real server A
+            val huePinned = Hue("127.0.0.1", "k", port = srvA.localPort, scheme = "https", certPin = capturedPin)
+            assertEquals(200, huePinned.req("GET", "/clip/v2/resource/device", close = true).code)
+
+            // 4. Pinned client rejects MitM server B with a different certificate
+            var mitmRejected = false
+            try {
+                Hue("127.0.0.1", "k", port = srvB.localPort, scheme = "https", certPin = capturedPin)
+                    .req("GET", "/clip/v2/resource/device", close = true)
+            } catch (_: javax.net.ssl.SSLHandshakeException) {
+                mitmRejected = true
+            }
+            assertTrue("expected MitM server with different certificate to be rejected", mitmRejected)
+        } finally {
+            runCatching { srvA.close() }
+            runCatching { srvB.close() }
+            fileA.delete()
+            fileB.delete()
+        }
     }
 
     @Test

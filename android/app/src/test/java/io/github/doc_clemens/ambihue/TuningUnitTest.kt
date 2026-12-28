@@ -520,4 +520,79 @@ class TuningUnitTest {
         val fromDiverged = Presets.cyclePreset(prefs)
         assertEquals(all.first().id, fromDiverged.id)
     }
+
+    @Test
+    fun aesGcmSecretCipherEncryptsDecryptsRejectsTamperAndMigratesPlaintextPrefs() {
+        val rawKey = ByteArray(32) { (it * 7 + 3).toByte() }
+        val key = javax.crypto.spec.SecretKeySpec(rawKey, "AES")
+        val cipher = AesGcmSecretCipher({ key })
+        val sp = InMemorySharedPreferences()
+
+        // Seed legacy plaintext secret before enabling encryption
+        sp.edit().putString("app_key", "legacy-hue-key").apply()
+
+        val prefs = Prefs(sp, cipher)
+        // Transparent read + one-time migration into encrypted form
+        assertEquals("legacy-hue-key", prefs.appKey)
+        val migratedRaw = sp.getString("app_key", null)!!
+        assertTrue("expected encrypted prefix, got $migratedRaw", migratedRaw.startsWith(AesGcmSecretCipher.PREFIX))
+        assertFalse("plaintext must no longer be present in SharedPreferences", migratedRaw.contains("legacy-hue-key"))
+
+        // Writing new secrets encrypts them at rest and decrypts accurately
+        prefs.clientKey = "0123456789abcdef0123456789abcdef"
+        prefs.tvUser = "tv-user-1"
+        prefs.tvPass = "tv-pass-1"
+        val tok = prefs.webToken
+        for (k in listOf("client_key", "tv_user", "tv_pass", "web_token")) {
+            val stored = sp.getString(k, null)!!
+            assertTrue("expected $k encrypted", stored.startsWith(AesGcmSecretCipher.PREFIX))
+        }
+        assertEquals("0123456789abcdef0123456789abcdef", prefs.clientKey)
+        assertEquals("tv-user-1", prefs.tvUser)
+        assertEquals("tv-pass-1", prefs.tvPass)
+        assertEquals(tok, prefs.webToken)
+
+        // Tampered ciphertext fails authentication and returns null safely
+        assertNull(cipher.decrypt(migratedRaw.dropLast(4) + "AAAA"))
+        assertNull(cipher.decrypt("not-encrypted"))
+
+        // Cert pin normalization and reset cleanup
+        val validPin = "a".repeat(64)
+        prefs.hueCertPin = validPin.uppercase()
+        prefs.tvCertPin = "invalid-pin"
+        assertEquals(validPin, prefs.hueCertPin)
+        assertNull(prefs.tvCertPin)
+        prefs.resetHuePairing()
+        assertNull(prefs.hueCertPin)
+    }
+
+    @Test
+    fun presetImportRejectsHostileIdsAndMergeLightPatchEnforcesBounds() {
+        val prefs = Prefs(InMemorySharedPreferences())
+        val payload = JSONObject().put(
+            "customPresets",
+            JSONObject()
+                .put("u_valid_hdr", JSONObject().put("nameFr", "HDR").put("brightness", 1.2))
+                .put("'; rm -rf / #", JSONObject().put("nameFr", "Evil").put("brightness", 1.0))
+                .put("../traversal", JSONObject().put("nameFr", "Bad").put("brightness", 1.0))
+                .put("u_ok_2", JSONObject().put("nameFr", "OK2").put("brightness", 0.9)),
+        )
+        ConfigCodec.importJson(payload, prefs)
+        val ids = Presets.parseCustom(prefs.customPresets).map { it.id }.toSet()
+        assertEquals(setOf("u_valid_hdr", "u_ok_2"), ids)
+
+        // mergeLightPatch caps at MAX_LIGHTS and rejects names > MAX_LIGHT_NAME_LEN
+        var lights = JSONObject()
+        for (i in 0 until LightControl.MAX_LIGHTS + 10) {
+            lights = LightControl.mergeLightPatch(lights, "Light $i", enabled = true, gain = 0.8f)
+        }
+        assertEquals(LightControl.MAX_LIGHTS, lights.length())
+        // Updating an existing light still succeeds when at capacity
+        lights = LightControl.mergeLightPatch(lights, "Light 0", enabled = false, gain = 0.5f)
+        assertEquals(LightControl.MAX_LIGHTS, lights.length())
+        assertFalse(lights.getJSONObject("Light 0").getBoolean("enabled"))
+        // Oversized light name ignored
+        val over = LightControl.mergeLightPatch(JSONObject(), "X".repeat(LightControl.MAX_LIGHT_NAME_LEN + 1), true, 1f)
+        assertEquals(0, over.length())
+    }
 }

@@ -43,6 +43,8 @@ class WebConfigIntegrationTest {
             nowMinutesProvider = { simMinutes },
             lightsResolver = { listOf(trailingLight, "Mur TV amp Gauche", "Mur gauche Amp Gauche", "Mur G Amp Droite") },
             diagnostics = diag,
+            maxConcurrentPerIp = 24,
+            authFailureLimitPerMin = 100,
         )
         web.start()
         assertTrue("WebConfig did not start in time", web.awaitStart(3000))
@@ -79,21 +81,19 @@ class WebConfigIntegrationTest {
     }
 
     @Test
-    fun authRejectsMissingAndInvalidTokenAndAcceptsHeaderOrQuery() {
+    fun authRejectsMissingInvalidAndQueryTokenOnApiAndAcceptsHeader() {
         val (cHtml, html) = req("GET", "/", tokenHeader = null)
         assertEquals(200, cHtml)
         assertTrue(html.contains("<html>ok</html>"))
 
         assertEquals(403, req("GET", "/api/state", tokenHeader = null).first)
         assertEquals(403, req("GET", "/api/state", tokenHeader = "wrong-token").first)
+        // Query ?t= is strictly rejected on /api/* (X-Token header only)
+        assertEquals(403, req("GET", "/api/state?t=${prefs.webToken}", tokenHeader = null).first)
 
         val (cHeader, bodyH) = req("GET", "/api/state", tokenHeader = prefs.webToken)
         assertEquals(200, cHeader)
         assertTrue(JSONObject(bodyH).getBoolean("ok"))
-
-        val (cQuery, bodyQ) = req("GET", "/api/state?t=${prefs.webToken}", tokenHeader = null)
-        assertEquals(200, cQuery)
-        assertTrue(JSONObject(bodyQ).getBoolean("ok"))
     }
 
     @Test
@@ -838,6 +838,127 @@ class WebConfigIntegrationTest {
         } finally {
             SyncService.status.set(SyncService.Status.IDLE)
             liveWeb.stop()
+        }
+    }
+
+    @Test
+    fun dnsRebindingHostOriginSameSiteStaticMethodsAndLoopbackSsrfAreBlocked() {
+        fun rawStatus(requestText: String, port: Int = web.boundPort): Int =
+            java.net.Socket("127.0.0.1", port).use { s ->
+                s.soTimeout = 3000
+                s.getOutputStream().apply {
+                    write(requestText.toByteArray(Charsets.UTF_8))
+                    flush()
+                }
+                s.getInputStream().bufferedReader().readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: -1
+            }
+
+        // DNS Rebinding Host header rejected on BOTH static routes and API routes
+        assertEquals(421, rawStatus("GET / HTTP/1.1\r\nHost: rebind.attacker.tld:${web.boundPort}\r\nConnection: close\r\n\r\n"))
+        assertEquals(421, rawStatus("GET /manifest.webmanifest HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n"))
+        assertEquals(421, rawStatus("GET /api/state HTTP/1.1\r\nHost: rebind.attacker.tld:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nConnection: close\r\n\r\n"))
+        // Missing Host header rejected
+        assertEquals(421, rawStatus("GET / HTTP/1.1\r\nConnection: close\r\n\r\n"))
+        // Wrong port in Host header rejected
+        assertEquals(421, rawStatus("GET / HTTP/1.1\r\nHost: 127.0.0.1:12345\r\nConnection: close\r\n\r\n"))
+        // Valid localhost & local IP Host headers succeed
+        assertEquals(200, rawStatus("GET / HTTP/1.1\r\nHost: localhost:${web.boundPort}\r\nConnection: close\r\n\r\n"))
+        assertEquals(200, rawStatus("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nConnection: close\r\n\r\n"))
+
+        // Non-GET/HEAD rejected on static routes
+        assertEquals(405, rawStatus("POST / HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        assertEquals(200, rawStatus("HEAD /manifest.webmanifest HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nConnection: close\r\n\r\n"))
+
+        // Fetch Metadata blocks same-site as well as cross-site, while allowing same-origin and none
+        assertEquals(403, rawStatus("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nSec-Fetch-Site: same-site\r\nConnection: close\r\n\r\n"))
+        assertEquals(200, rawStatus("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nSec-Fetch-Site: none\r\nConnection: close\r\n\r\n"))
+
+        // Origin header validation blocks external and null origins, allows exact match
+        assertEquals(403, rawStatus("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n"))
+        assertEquals(403, rawStatus("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nOrigin: null\r\nConnection: close\r\n\r\n"))
+        assertEquals(403, rawStatus("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nOrigin: http://127.0.0.1:9999\r\nConnection: close\r\n\r\n"))
+        assertEquals(200, rawStatus("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${web.boundPort}\r\nX-Token: ${prefs.webToken}\r\nOrigin: http://127.0.0.1:${web.boundPort}\r\nConnection: close\r\n\r\n"))
+
+        // Loopback & cloud metadata SSRF blocked on /api/hue/pair
+        for (badBridgeIp in listOf("127.0.0.1", "::1", "169.254.169.254")) {
+            val (code, body) = req("POST", "/api/hue/pair", """{"ip":"$badBridgeIp"}""")
+            assertEquals(200, code)
+            assertFalse("expected loopback/metadata rejection for $badBridgeIp", JSONObject(body).getBoolean("ok"))
+        }
+
+        // QR setup URL uses #t= fragment instead of ?t=
+        val setup = WebConfig.setupUrl(prefs)
+        if (setup != null) {
+            assertTrue("expected #t= fragment in setupUrl, got: $setup", setup.contains("/#t=${prefs.webToken}"))
+            assertFalse("setupUrl must not put token in query string", setup.contains("?t="))
+        }
+    }
+
+    @Test
+    fun slowlorisTimeoutPerIpCapAndAuthRateLimitAreEnforced() {
+        var nowMs = 1_700_000_000_000L
+        val hardened = WebConfig(
+            ctx = null,
+            prefs = prefs,
+            port = 0,
+            htmlProvider = { "<html>ok</html>".toByteArray(Charsets.UTF_8) },
+            versionProvider = { "test" },
+            nowMinutesProvider = { 12 * 60 },
+            maxConcurrentPerIp = 2,
+            requestDeadlineMs = 300L,
+            rateLimitClockMs = { nowMs },
+            authFailureLimitPerMin = 3,
+        )
+        hardened.start()
+        assertTrue(hardened.awaitStart(3000))
+        try {
+            fun rawReq(raw: String, timeoutMs: Int = 3000): Pair<Int, String> =
+                java.net.Socket("127.0.0.1", hardened.boundPort).use { s ->
+                    s.soTimeout = timeoutMs
+                    s.getOutputStream().apply {
+                        write(raw.toByteArray(Charsets.UTF_8))
+                        flush()
+                    }
+                    val resp = s.getInputStream().bufferedReader().readText()
+                    val code = resp.lineSequence().firstOrNull()?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: -1
+                    code to resp
+                }
+
+            // 1. Slowloris partial header times out with 408 Request Timeout within deadline
+            val (slowCode, _) = rawReq("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${hardened.boundPort}\r\n")
+            assertEquals("expected 408 timeout for slowloris partial header", 408, slowCode)
+
+            // 2. Per-IP concurrent socket cap (maxConcurrentPerIp = 2): 3rd simultaneous socket rejected with 429
+            val s1 = java.net.Socket("127.0.0.1", hardened.boundPort)
+            val s2 = java.net.Socket("127.0.0.1", hardened.boundPort)
+            try {
+                // Give accept loop a brief moment to acquire the 2 slots
+                Thread.sleep(60)
+                val (capCode, capResp) = rawReq("GET / HTTP/1.1\r\nHost: 127.0.0.1:${hardened.boundPort}\r\nConnection: close\r\n\r\n")
+                assertEquals("expected 429 on 3rd concurrent socket from same IP", 429, capCode)
+                assertTrue("expected Retry-After header", capResp.contains("Retry-After:"))
+            } finally {
+                runCatching { s1.close() }
+                runCatching { s2.close() }
+            }
+            // Wait briefly for slow sockets' slots to release
+            Thread.sleep(400)
+
+            // 3. Auth failure rate limiting: 3 bad tokens -> 403, 4th call blocked with 429 until window expires
+            val badReq = "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${hardened.boundPort}\r\nX-Token: wrong\r\nConnection: close\r\n\r\n"
+            val goodReq = "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:${hardened.boundPort}\r\nX-Token: ${prefs.webToken}\r\nConnection: close\r\n\r\n"
+            repeat(3) {
+                assertEquals(403, rawReq(badReq).first)
+            }
+            val (blockedCode, blockedResp) = rawReq(goodReq)
+            assertEquals("expected 429 after 3 auth failures", 429, blockedCode)
+            assertTrue(blockedResp.contains("Retry-After: 60"))
+
+            // Advancing clock past 60s window restores access
+            nowMs += 61_000L
+            assertEquals(200, rawReq(goodReq).first)
+        } finally {
+            hardened.stop()
         }
     }
 }

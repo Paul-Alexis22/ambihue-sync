@@ -213,7 +213,7 @@ class MainActivity : Activity() {
                 cachedIpAtMs = now
             }
         }
-        return ip?.let { "http://$it:${WebConfig.PORT}/?t=${prefs.webToken}" }
+        return ip?.let { "http://$it:${WebConfig.PORT}/#t=${prefs.webToken}" }
     }
 
     private fun refresh() {
@@ -221,7 +221,7 @@ class MainActivity : Activity() {
         if (u != shownUrl) {
             shownUrl = u
             if (u != null) qr.setImageBitmap(qrBitmap(u, 520)) else qr.setImageDrawable(null)
-            url.text = u?.substringBefore("/?") ?: ""
+            url.text = u?.substringBefore("/#") ?: ""
         }
         if (u == null) {
             title.text = t("Pas de réseau", "No network")

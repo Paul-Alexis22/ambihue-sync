@@ -237,7 +237,8 @@ object LightControl {
         gain: Float?,
     ): JSONObject {
         val out = copyJson(existing)
-        if (name.isBlank()) return out
+        if (name.isBlank() || name.length > MAX_LIGHT_NAME_LEN) return out
+        if (!out.has(name) && out.length() >= MAX_LIGHTS) return out
         val entry = out.optJSONObject(name)?.let(::copyJson) ?: JSONObject()
         if (enabled != null) entry.put("enabled", enabled)
         if (gain != null && gain.isFinite()) entry.put("gain", gain.coerceIn(MIN_GAIN, MAX_GAIN).toDouble())
@@ -252,7 +253,7 @@ object LightControl {
         var count = 0
         for (name in raw.keys()) {
             if (count >= MAX_LIGHTS) break
-            if (name.isBlank()) continue
+            if (name.isBlank() || name.length > MAX_LIGHT_NAME_LEN) continue
             val src = raw.optJSONObject(name) ?: continue
             val dst = JSONObject()
             for (k in listOf("lengthCm", "leftCm", "rightCm", "v")) {
@@ -274,6 +275,8 @@ object LightControl {
         }
         return out
     }
+
+    const val MAX_LIGHT_NAME_LEN = 128
 }
 
 /** Named colour & dynamics preset that can be applied in one tap. */
@@ -393,6 +396,7 @@ object Presets {
 
     private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+    private val CUSTOM_ID_REGEX = Regex("^u_[a-z0-9_]{1,24}$")
 
     private fun slugify(name: String): String {
         val normalized = Normalizer.normalize(name, Normalizer.Form.NFD)
@@ -424,7 +428,7 @@ object Presets {
         val out = ArrayList<Preset>()
         for (id in raw.keys()) {
             if (out.size >= MAX_CUSTOM_PRESETS) break
-            if (id.isBlank() || id in BUILTIN_IDS) continue
+            if (id.isBlank() || id in BUILTIN_IDS || !CUSTOM_ID_REGEX.matches(id)) continue
             val o = raw.optJSONObject(id) ?: continue
             val name = (o.optString("nameFr").ifBlank { o.optString("nameEn") }.ifBlank { o.optString("name") })
                 .trim()

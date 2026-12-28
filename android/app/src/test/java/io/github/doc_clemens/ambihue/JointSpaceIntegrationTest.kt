@@ -248,4 +248,34 @@ class JointSpaceIntegrationTest {
             runCatching { server.close() }
         }
     }
+
+    @Test
+    fun pairRequestTriesReadScopeFirstAndFallsBackToFullScope() {
+        val seenScopes = Collections.synchronizedList(ArrayList<List<String>>())
+        var rejectReadOnly = false
+        val (server, _) = startMockTv { req ->
+            val scopeArr = JSONObject(req.body).getJSONArray("scope")
+            val scope = (0 until scopeArr.length()).map { scopeArr.getString(it) }
+            seenScopes.add(scope)
+            if (rejectReadOnly && scope == listOf("read")) {
+                Triple(400, emptyMap(), """{"error_id":"INVALID_SCOPE"}""")
+            } else {
+                Triple(200, emptyMap(), """{"auth_key":"k123","timestamp":1700000000}""")
+            }
+        }
+        try {
+            val tv = JointSpace("127.0.0.1", port = server.localPort, scheme = "http")
+            val p1 = tv.pairRequest()
+            assertEquals("k123", p1.authKey)
+            assertEquals(listOf(listOf("read")), seenScopes.toList())
+
+            seenScopes.clear()
+            rejectReadOnly = true
+            val p2 = tv.pairRequest()
+            assertEquals("k123", p2.authKey)
+            assertEquals(listOf(listOf("read"), listOf("read", "write", "control")), seenScopes.toList())
+        } finally {
+            runCatching { server.close() }
+        }
+    }
 }

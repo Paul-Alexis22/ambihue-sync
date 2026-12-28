@@ -204,8 +204,10 @@ document.documentElement.lang = fr ? "fr" : "en";
 const T = (f, e) => fr ? f : e;
 const $app = document.getElementById("app");
 const $tabbar = document.getElementById("tabbar");
+const hashParams = new URLSearchParams(location.hash.startsWith("#") ? location.hash.slice(1) : "");
 const q = new URLSearchParams(location.search);
-if (q.get("t")) { localStorage.setItem("ambihue-token", q.get("t")); history.replaceState(null, "", "/"); }
+const urlToken = hashParams.get("t") || q.get("t");
+if (urlToken) { localStorage.setItem("ambihue-token", urlToken); history.replaceState(null, "", "/"); }
 let token = localStorage.getItem("ambihue-token");
 let S = {};               // state from the TV
 let step = null;          // current wizard step or "settings"
@@ -1589,13 +1591,16 @@ function getAutomationPayload() {
 function updateAutomationSnippet() {
   const box = document.getElementById("autoCode");
   if (!box) return;
+  const escSh = s => String(s).replace(/'/g, "'\\''");
+  const escYamlSingle = s => String(s).replace(/'/g, "''").replace(/[\r\n]/g, "");
+  const escDq = s => String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]/g, "");
   const url = `${location.origin}/api/toggle`;
   const tok = token || "<TOKEN>";
   const bodyJson = JSON.stringify(getAutomationPayload());
   if (autoFmt === "curl") {
-    box.textContent = `curl -X POST "${url}" \\\n  -H "X-Token: ${tok}" \\\n  -H "Content-Type: application/json" \\\n  -d '${bodyJson}'`;
+    box.textContent = `curl -X POST '${escSh(url)}' \\\n  -H 'X-Token: ${escSh(tok)}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${escSh(bodyJson)}'`;
   } else if (autoFmt === "ha") {
-    box.textContent = `# configuration.yaml (Home Assistant)\nrest_command:\n  ambihue_toggle:\n    url: "${url}"\n    method: POST\n    headers:\n      X-Token: "${tok}"\n      Content-Type: "application/json"\n    payload: '${bodyJson}'`;
+    box.textContent = `# configuration.yaml (Home Assistant)\nrest_command:\n  ambihue_toggle:\n    url: "${escDq(url)}"\n    method: POST\n    headers:\n      X-Token: "${escDq(tok)}"\n      Content-Type: "application/json"\n    payload: '${escYamlSingle(bodyJson)}'`;
   } else {
     box.textContent = `HTTP Shortcuts / Tasker (Android)\nMéthode : POST\nURL     : ${url}\nEn-tête : X-Token: ${tok}\nEn-tête : Content-Type: application/json\nCorps   : ${bodyJson}`;
   }

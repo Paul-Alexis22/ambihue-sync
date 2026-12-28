@@ -2,11 +2,130 @@ package io.github.doc_clemens.ambihue
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import org.json.JSONObject
+import java.security.KeyStore
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
-/** All settings live in one SharedPreferences file. */
-class Prefs(private val p: SharedPreferences) {
-    constructor(ctx: Context) : this(ctx.getSharedPreferences("ambihue", Context.MODE_PRIVATE))
+/** Symmetric encryption contract for sensitive SharedPreferences values. */
+interface SecretCipher {
+    fun encrypt(plaintext: String): String
+    fun decrypt(ciphertext: String): String?
+}
+
+/**
+ * AES-256-GCM envelope cipher backed by an injectable [SecretKey] provider
+ * (Android Keystore on device, or deterministic in-memory key in JVM unit tests).
+ */
+class AesGcmSecretCipher(
+    private val keyProvider: () -> SecretKey,
+    private val keyStoreBacked: Boolean = false,
+) : SecretCipher {
+    override fun encrypt(plaintext: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        if (keyStoreBacked) {
+            // AndroidKeyStore requires generating its own IV on ENCRYPT_MODE
+            cipher.init(Cipher.ENCRYPT_MODE, keyProvider())
+        } else {
+            val iv = ByteArray(IV_BYTES).also { Net.secureRandom.nextBytes(it) }
+            cipher.init(Cipher.ENCRYPT_MODE, keyProvider(), GCMParameterSpec(TAG_BITS, iv))
+        }
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val blob = ByteArray(iv.size + ct.size)
+        iv.copyInto(blob, 0)
+        ct.copyInto(blob, iv.size)
+        return PREFIX + Base64.getEncoder().encodeToString(blob)
+    }
+
+    override fun decrypt(ciphertext: String): String? {
+        if (!ciphertext.startsWith(PREFIX)) return null
+        val blob = runCatching { Base64.getDecoder().decode(ciphertext.substring(PREFIX.length)) }.getOrNull() ?: return null
+        if (blob.size <= IV_BYTES + TAG_BYTES) return null
+        val iv = blob.copyOfRange(0, IV_BYTES)
+        val ct = blob.copyOfRange(IV_BYTES, blob.size)
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, keyProvider(), GCMParameterSpec(TAG_BITS, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    companion object {
+        const val PREFIX = "enc:v1:"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val IV_BYTES = 12
+        private const val TAG_BITS = 128
+        private const val TAG_BYTES = 16
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEY_ALIAS = "ambihue_prefs_v1"
+
+        private val keyLock = Any()
+
+        /** Creates an AndroidKeyStore-backed AES-256-GCM cipher when running on Android, else null. */
+        fun androidKeystoreOrNull(): SecretCipher? = runCatching {
+            getOrCreateAndroidKey()
+            // Smoke-test encryption once so broken vendor keystores degrade gracefully instead of crashing.
+            val c = AesGcmSecretCipher({ getOrCreateAndroidKey() }, keyStoreBacked = true)
+            check(c.decrypt(c.encrypt("ok")) == "ok")
+            c
+        }.getOrNull()
+
+        private fun getOrCreateAndroidKey(): SecretKey = synchronized(keyLock) {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+            gen.init(spec)
+            gen.generateKey()
+        }
+    }
+}
+
+/** All settings live in one SharedPreferences file; secrets are encrypted at rest via Android Keystore. */
+class Prefs(
+    private val p: SharedPreferences,
+    private val secretCipher: SecretCipher? = null,
+) {
+    constructor(ctx: Context) : this(
+        ctx.getSharedPreferences("ambihue", Context.MODE_PRIVATE),
+        sharedDeviceCipher,
+    )
+
+    private fun getSecret(key: String): String? {
+        val raw = p.getString(key, null) ?: return null
+        val cipher = secretCipher ?: return raw
+        if (raw.startsWith(AesGcmSecretCipher.PREFIX)) {
+            return cipher.decrypt(raw)
+        }
+        // Transparent one-time migration of legacy plaintext secrets into encrypted form
+        runCatching { cipher.encrypt(raw) }.getOrNull()?.let { enc ->
+            p.edit().putString(key, enc).apply()
+        }
+        return raw
+    }
+
+    private fun putSecret(key: String, v: String?) {
+        if (v == null) {
+            p.edit().remove(key).apply()
+            return
+        }
+        val toStore = secretCipher?.let { c -> runCatching { c.encrypt(v) }.getOrNull() } ?: v
+        p.edit().putString(key, toStore).apply()
+    }
 
     private fun safeFloat(key: String, def: Float, min: Float, max: Float): Float {
         val v = p.getFloat(key, def)
@@ -19,12 +138,24 @@ class Prefs(private val p: SharedPreferences) {
     }
 
     var tvHost: String get() = p.getString("tv_host", "127.0.0.1") ?: "127.0.0.1"; set(v) = p.edit().putString("tv_host", v).apply()
-    var tvUser: String? get() = p.getString("tv_user", null); set(v) = p.edit().putString("tv_user", v).apply()
-    var tvPass: String? get() = p.getString("tv_pass", null); set(v) = p.edit().putString("tv_pass", v).apply()
+    var tvUser: String? get() = getSecret("tv_user"); set(v) = putSecret("tv_user", v)
+    var tvPass: String? get() = getSecret("tv_pass"); set(v) = putSecret("tv_pass", v)
+    var tvCertPin: String?
+        get() = Net.normalizeCertPin(p.getString("tv_cert_pin", null))
+        set(v) {
+            val clean = Net.normalizeCertPin(v)
+            if (clean == null) p.edit().remove("tv_cert_pin").apply() else p.edit().putString("tv_cert_pin", clean).apply()
+        }
 
     var bridgeIp: String? get() = p.getString("bridge_ip", null); set(v) = p.edit().putString("bridge_ip", v).apply()
-    var appKey: String? get() = p.getString("app_key", null); set(v) = p.edit().putString("app_key", v).apply()
-    var clientKey: String? get() = p.getString("client_key", null); set(v) = p.edit().putString("client_key", v).apply()
+    var appKey: String? get() = getSecret("app_key"); set(v) = putSecret("app_key", v)
+    var clientKey: String? get() = getSecret("client_key"); set(v) = putSecret("client_key", v)
+    var hueCertPin: String?
+        get() = Net.normalizeCertPin(p.getString("hue_cert_pin", null))
+        set(v) {
+            val clean = Net.normalizeCertPin(v)
+            if (clean == null) p.edit().remove("hue_cert_pin").apply() else p.edit().putString("hue_cert_pin", clean).apply()
+        }
     var areaId: String? get() = p.getString("area_id", null); set(v) = p.edit().putString("area_id", v).apply()
     var areaName: String? get() = p.getString("area_name", null); set(v) = p.edit().putString("area_name", v).apply()
 
@@ -165,12 +296,12 @@ class Prefs(private val p: SharedPreferences) {
 
     /** Secret in the QR code (128-bit CSPRNG); the phone page needs it for every API call. */
     val webToken: String
-        get() = synchronized(tokenLock) { p.getString("web_token", null) ?: rotateWebTokenLocked() }
+        get() = synchronized(tokenLock) { getSecret("web_token") ?: rotateWebTokenLocked() }
 
     private fun rotateWebTokenLocked(): String {
         val bytes = ByteArray(16).also { Net.secureRandom.nextBytes(it) }
         val next = Net.toHex(bytes)
-        p.edit().putString("web_token", next).apply()
+        putSecret("web_token", next)
         return next
     }
 
@@ -196,6 +327,7 @@ class Prefs(private val p: SharedPreferences) {
         .remove("bridge_ip")
         .remove("app_key")
         .remove("client_key")
+        .remove("hue_cert_pin")
         .remove("area_id")
         .remove("area_name")
         .apply()
@@ -203,6 +335,7 @@ class Prefs(private val p: SharedPreferences) {
     fun resetTvPairing() = p.edit()
         .remove("tv_user")
         .remove("tv_pass")
+        .remove("tv_cert_pin")
         .apply()
 
     fun resetArea() = p.edit()
@@ -210,8 +343,9 @@ class Prefs(private val p: SharedPreferences) {
         .remove("area_name")
         .apply()
 
-    fun resetPairing() = p.edit().remove("tv_user").remove("tv_pass").remove("bridge_ip").remove("app_key")
-        .remove("client_key").remove("area_id").remove("area_name").apply()
+    fun resetPairing() = p.edit().remove("tv_user").remove("tv_pass").remove("tv_cert_pin")
+        .remove("bridge_ip").remove("app_key").remove("client_key").remove("hue_cert_pin")
+        .remove("area_id").remove("area_name").apply()
 
     val tvPaired get() = tvUser != null && tvPass != null
     val huePaired get() = bridgeIp != null && appKey != null && clientKey != null
@@ -219,4 +353,8 @@ class Prefs(private val p: SharedPreferences) {
 
     fun register(l: SharedPreferences.OnSharedPreferenceChangeListener) = p.registerOnSharedPreferenceChangeListener(l)
     fun unregister(l: SharedPreferences.OnSharedPreferenceChangeListener) = p.unregisterOnSharedPreferenceChangeListener(l)
+
+    companion object {
+        private val sharedDeviceCipher: SecretCipher? by lazy { AesGcmSecretCipher.androidKeystoreOrNull() }
+    }
 }
