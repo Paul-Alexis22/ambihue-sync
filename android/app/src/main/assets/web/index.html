@@ -64,6 +64,22 @@ p{margin:0 0 12px;color:var(--muted)}
 .row:first-child{border-top:0}
 .row .grow{flex:1;min-width:0}
 .row small{display:block;color:var(--muted);font-size:13.5px}
+.lbl-wrap{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.lbl-wrap label{min-width:0}
+.info-btn{
+  flex:none;width:20px;height:20px;border-radius:50%;padding:0;margin:0;
+  border:1px solid var(--line);background:var(--field);color:var(--muted);
+  font:700 12px/1 system-ui,"Segoe UI",Roboto,sans-serif;
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+  transition:background .15s,color .15s,border-color .15s;
+}
+.info-btn:hover,.info-btn[aria-expanded="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.tip-box{
+  margin:7px 0 4px;padding:9px 11px;border-radius:11px;
+  background:var(--field);border:1px solid var(--line);border-left:3px solid var(--accent);
+  color:var(--text);font-size:13px;line-height:1.42;animation:panin .15s ease;
+}
+.tip-box[hidden]{display:none}
 .status-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 input[type=number],input[type=text],input[type=tel],input[type=time],select,textarea{font:inherit;font-size:16px;padding:11px 12px;border-radius:11px;border:1px solid var(--line);background:var(--field);color:var(--text);width:100%}
 input[type=time]{width:auto;min-width:112px}
@@ -713,21 +729,25 @@ const LIVE_CAM_3Q = liveMakeCam(LIVE_CAM_3Q_POS, [-0.22, 0.04, -0.22], 254, 180,
 
 // Hybrid wall-fixture anchors (snaps matched 4-spot fixture bulbs cleanly onto their physical sockets,
 // and automatically detaches to 100% live 3D Hue coordinates whenever moved or on any other Hue setup!)
+// Photo-aligned over the right half of the 65" TV (left -> right: 0.10 .. 0.46, right edge of TV = 0.47).
+// Rear wall fixture faces the TV fixture directly across the room (user's left facing rear wall = room right +x).
+const LIVE_TV_XS = [0.10, 0.22, 0.34, 0.46];
+const LIVE_REAR_XS = [0.10, 0.22, 0.34, 0.46];
 const LIVE_FIXTURE_ANCHORS = {
-  // TV wall 4-spot fixture (left → right: outer-left, inner-left MG, inner-right MD, outer-right)
-  "Mur TV amp Gauche":     { x: 0.06,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-0",   zone: c => c.y > 0.35 && c.x < 0.55 },
-  "Mur TV MG":             { x: 0.23,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-1",   zone: c => c.y > 0.35 && c.x > -0.45 && c.x < 0.70 },
-  "Mur TV MD":             { x: 0.39,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-2",   zone: c => c.y > 0.35 && c.x > -0.25 && c.x < 0.90 },
-  "Mur TV amp droite":     { x: 0.56,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-3",   zone: c => c.y > 0.35 && c.x > -0.10 },
-  "Mur TV amp droite ":    { x: 0.56,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-3",   zone: c => c.y > 0.35 && c.x > -0.10 },
-  // Rear wall 4-spot fixture behind sofa (left → right: outer-left, inner-left MG, inner-right MD, outer-right)
-  "Mur canapé Amp Gauche": { x: -0.02, y: -0.96, z: 0.68, wall: "rear", slot: "rear-0", zone: c => c.y < 0.25 },
-  "Mur canapé MG":         { x: 0.15,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-1", zone: c => c.y < 0.25 },
-  "Mur canapé MD":         { x: 0.33,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-2", zone: c => c.y < 0.25 },
-  "Mur canapé Amp Droite": { x: 0.50,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-3", zone: c => c.y < 0.25 },
+  // TV wall 4-spot fixture (room left → right: outer-left, inner-left MG, inner-right MD, outer-right)
+  "Mur TV amp Gauche":     { x: LIVE_TV_XS[0],   y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-0",   zone: c => c.y > 0.35 && c.x < 0.60 },
+  "Mur TV MG":             { x: LIVE_TV_XS[1],   y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-1",   zone: c => c.y > 0.35 && c.x > -0.45 && c.x < 0.80 },
+  "Mur TV MD":             { x: LIVE_TV_XS[2],   y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-2",   zone: c => c.y > 0.35 && c.x > -0.25 && c.x < 0.95 },
+  "Mur TV amp droite":     { x: LIVE_TV_XS[3],   y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-3",   zone: c => c.y > 0.35 && c.x > -0.10 },
+  "Mur TV amp droite ":    { x: LIVE_TV_XS[3],   y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-3",   zone: c => c.y > 0.35 && c.x > -0.10 },
+  // Rear wall 4-spot fixture behind sofa (room left → right: Amp Droite opposite TV Gauche .. Amp Gauche opposite TV droite)
+  "Mur canapé Amp Droite": { x: LIVE_REAR_XS[0], y: -0.96, z: 0.68, wall: "rear", slot: "rear-0", zone: c => c.y < 0.25 },
+  "Mur canapé MD":         { x: LIVE_REAR_XS[1], y: -0.96, z: 0.68, wall: "rear", slot: "rear-1", zone: c => c.y < 0.25 },
+  "Mur canapé MG":         { x: LIVE_REAR_XS[2], y: -0.96, z: 0.68, wall: "rear", slot: "rear-2", zone: c => c.y < 0.25 },
+  "Mur canapé Amp Gauche": { x: LIVE_REAR_XS[3], y: -0.96, z: 0.68, wall: "rear", slot: "rear-3", zone: c => c.y < 0.25 },
   // Legacy rear fixture bulb names kept for backward compatibility
-  "Mur gauche Amp Gauche": { x: -0.02, y: -0.96, z: 0.68, wall: "rear", slot: "rear-0", zone: c => c.y < 0.25 },
-  "Mur G Amp Droite":      { x: 0.50,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-3", zone: c => c.y < 0.25 },
+  "Mur G Amp Droite":      { x: LIVE_REAR_XS[0], y: -0.96, z: 0.68, wall: "rear", slot: "rear-0", zone: c => c.y < 0.25 },
+  "Mur gauche Amp Gauche": { x: LIVE_REAR_XS[3], y: -0.96, z: 0.68, wall: "rear", slot: "rear-3", zone: c => c.y < 0.25 },
 };
 function liveMatchFixtureAnchor(name) {
   return LIVE_FIXTURE_ANCHORS[name] || LIVE_FIXTURE_ANCHORS[name.trim()] || null;
@@ -1031,8 +1051,8 @@ function buildLiveStaticView(viewName) {
         furn.push(svgEl("circle", { id: `lv-dec-${wallId}-${si}`, cx: bp.x.toFixed(1), cy: bp.y.toFixed(1), r: br, fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" }));
       });
     };
-    drawFixture("tv", 0.965, -0.02, [0.06, 0.23, 0.39, 0.56]);
-    if (isThreeQ) drawFixture("rear", -0.965, 0.02, [-0.02, 0.15, 0.33, 0.50]);
+    drawFixture("tv", 0.965, -0.02, LIVE_TV_XS);
+    if (isThreeQ) drawFixture("rear", -0.965, 0.02, LIVE_REAR_XS);
 
     const drawTvUnit = () => {
       const out = [];
@@ -1134,13 +1154,12 @@ function buildLiveStaticView(viewName) {
     items.forEach(it => furn.push(...it.n));
 
     if (!isThreeQ) {
-      const rearXs = [-0.02, 0.15, 0.33, 0.50];
-      const rx1 = 178 + rearXs[0] * 134, rx2 = 178 + rearXs[rearXs.length - 1] * 134;
+      const rx1 = 178 + LIVE_REAR_XS[0] * 134, rx2 = 178 + LIVE_REAR_XS[LIVE_REAR_XS.length - 1] * 134;
       furn.push(svgEl("g", { id: "lv-rear-bar" },
         svgEl("rect", { x: (rx1 - 80).toFixed(1), y: 196, width: (rx2 - rx1 + 96).toFixed(1), height: 20, rx: 10, fill: "rgba(13,16,24,0.74)", stroke: "rgba(255,255,255,0.16)", "stroke-width": "0.8" }),
         svgEl("text", { x: (rx1 - 14).toFixed(1), y: 209, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.68)" }, rearLbl),
         svgEl("line", { x1: rx1.toFixed(1), y1: 206, x2: rx2.toFixed(1), y2: 206, stroke: "rgba(255,255,255,0.30)", "stroke-width": "1.4", "stroke-dasharray": "3 2.5" }),
-        rearXs.map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: (178 + sx * 134).toFixed(1), cy: 206, r: "4.4", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
+        LIVE_REAR_XS.map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: (178 + sx * 134).toFixed(1), cy: 206, r: "4.4", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
       ));
     }
   } else if (viewName === "front") {
@@ -1158,12 +1177,12 @@ function buildLiveStaticView(viewName) {
       svgEl("text", { x: 349, y: 114, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.56)" }, openLine2),
     );
 
-    const fx1 = px(0.06), fx2 = px(0.56), fy = py(0.68);
+    const fx1 = px(LIVE_TV_XS[0]), fx2 = px(LIVE_TV_XS[LIVE_TV_XS.length - 1]), fy = py(0.68);
     furn.push(
       svgEl("circle", { cx: ((fx1 + fx2) / 2).toFixed(1), cy: fy.toFixed(1), r: "4.2", fill: "#121620", stroke: "rgba(255,255,255,0.28)" }),
       svgEl("line", { x1: fx1.toFixed(1), y1: fy.toFixed(1), x2: fx2.toFixed(1), y2: fy.toFixed(1), stroke: "#141822", "stroke-width": "3", "stroke-linecap": "round" }),
     );
-    [0.06, 0.23, 0.39, 0.56].forEach((sx, si) => {
+    LIVE_TV_XS.forEach((sx, si) => {
       const x = px(sx);
       furn.push(svgEl("rect", { x: (x - 2.4).toFixed(1), y: (fy - 3.2).toFixed(1), width: "4.8", height: "6.2", rx: "1.4", fill: "#c69f72" }));
       furn.push(svgEl("circle", { id: `lv-dec-tv-${si}`, cx: x.toFixed(1), cy: fy.toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" }));
@@ -1187,9 +1206,9 @@ function buildLiveStaticView(viewName) {
     );
     standbyNode = svgEl("circle", { cx: tvX + tvW / 2, cy: tvY + tvH - 4, r: "1.4", fill: "rgba(255,255,255,0.68)" });
     furn.push(svgEl("g", { id: "lv-rear-bar" },
-      svgEl("text", { x: (px(-0.02) - 13).toFixed(1), y: 203, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.66)" }, rearLbl),
-      svgEl("line", { x1: px(-0.02).toFixed(1), y1: 200, x2: px(0.50).toFixed(1), y2: 200, stroke: "rgba(255,255,255,0.32)", "stroke-width": "1.3", "stroke-dasharray": "3 2" }),
-      [-0.02, 0.15, 0.33, 0.50].map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: px(sx).toFixed(1), cy: 200, r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
+      svgEl("text", { x: (px(LIVE_REAR_XS[0]) - 13).toFixed(1), y: 203, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.66)" }, rearLbl),
+      svgEl("line", { x1: px(LIVE_REAR_XS[0]).toFixed(1), y1: 200, x2: px(LIVE_REAR_XS[LIVE_REAR_XS.length - 1]).toFixed(1), y2: 200, stroke: "rgba(255,255,255,0.32)", "stroke-width": "1.3", "stroke-dasharray": "3 2" }),
+      LIVE_REAR_XS.map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: px(sx).toFixed(1), cy: 200, r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
     ));
   } else {
     const px = x => 170 + LIVE_CLAMP(x, -1.0, 1.35) * 134;
@@ -1216,10 +1235,10 @@ function buildLiveStaticView(viewName) {
     furn.push(
       svgEl("rect", { x: px(-0.60).toFixed(1), y: 24, width: (px(0.60) - px(-0.60)).toFixed(1), height: 18, rx: 3, fill: "#ad875e", stroke: "rgba(255,244,224,0.36)", "stroke-width": "0.8" }),
       svgEl("rect", { x: px(-0.47).toFixed(1), y: 28, width: (px(0.47) - px(-0.47)).toFixed(1), height: "5.5", rx: "2.5", fill: "#10141e", stroke: "rgba(255,255,255,0.48)", "stroke-width": "1" }),
-      svgEl("line", { x1: px(0.06).toFixed(1), y1: 22, x2: px(0.56).toFixed(1), y2: 22, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
-      ...[0.06, 0.23, 0.39, 0.56].map((sx, si) => svgEl("circle", { id: `lv-dec-tv-${si}`, cx: px(sx).toFixed(1), cy: py(0.96).toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
-      svgEl("line", { x1: px(-0.02).toFixed(1), y1: 197, x2: px(0.50).toFixed(1), y2: 197, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
-      ...[-0.02, 0.15, 0.33, 0.50].map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: px(sx).toFixed(1), cy: py(-0.96).toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
+      svgEl("line", { x1: px(LIVE_TV_XS[0]).toFixed(1), y1: 22, x2: px(LIVE_TV_XS[LIVE_TV_XS.length - 1]).toFixed(1), y2: 22, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      ...LIVE_TV_XS.map((sx, si) => svgEl("circle", { id: `lv-dec-tv-${si}`, cx: px(sx).toFixed(1), cy: py(0.96).toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
+      svgEl("line", { x1: px(LIVE_REAR_XS[0]).toFixed(1), y1: 197, x2: px(LIVE_REAR_XS[LIVE_REAR_XS.length - 1]).toFixed(1), y2: 197, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      ...LIVE_REAR_XS.map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: px(sx).toFixed(1), cy: py(-0.96).toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
       svgEl("path", { id: "lv-tbl-top", d: liveSmoothClosedPath(tbl2d, 0.22), fill: "#b8956c", stroke: "rgba(255,248,232,0.42)", "stroke-width": "0.9" }),
     );
     const drawTopCushion = (x1, x2, y1, y2, fill) => {
@@ -1823,10 +1842,14 @@ function bindPresetChips() {
   });
 }
 
-function switchRow(id, labelText, helpText, checked) {
-  return el("div", { class: "row" },
+function switchRow(id, labelText, helpText, checked, tipText = "") {
+  const tipId = `tip-${id}`;
+  const main = el("div", { style: { display: "flex", alignItems: "center", gap: "12px", width: "100%" } },
     el("div", { class: "grow" },
-      el("label", { for: id }, labelText),
+      el("div", { class: "lbl-wrap" },
+        el("label", { for: id }, labelText),
+        tipText && infoBtnNode(tipId, labelText),
+      ),
       el("small", null, helpText),
     ),
     el("label", { class: "switch" },
@@ -1834,7 +1857,54 @@ function switchRow(id, labelText, helpText, checked) {
       el("span"),
     ),
   );
+  if (!tipText) return el("div", { class: "row" }, main);
+  return el("div", { class: "row", style: { display: "block" } },
+    main,
+    el("div", { id: tipId, class: "tip-box", role: "note", hidden: true }, tipText),
+  );
 }
+
+function infoBtnNode(tipId, labelText) {
+  return el("button", {
+    type: "button",
+    class: "info-btn",
+    "data-tip": tipId,
+    "aria-expanded": "false",
+    "aria-controls": tipId,
+    "aria-label": `${T("Aide", "Help")} : ${labelText}`,
+  }, "i");
+}
+
+function closeAllTooltips(exceptId = null) {
+  document.querySelectorAll(".tip-box:not([hidden])").forEach(box => {
+    if (box.id !== exceptId) box.hidden = true;
+  });
+  document.querySelectorAll(".info-btn[aria-expanded='true']").forEach(btn => {
+    if (btn.dataset.tip !== exceptId) btn.setAttribute("aria-expanded", "false");
+  });
+}
+
+document.addEventListener("click", e => {
+  const btn = e.target && e.target.closest ? e.target.closest(".info-btn[data-tip]") : null;
+  if (btn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const tipId = btn.dataset.tip;
+    const box = tipId ? document.getElementById(tipId) : null;
+    if (!box) return;
+    const willOpen = box.hidden;
+    closeAllTooltips(willOpen ? tipId : null);
+    box.hidden = !willOpen;
+    btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    return;
+  }
+  if (!e.target || !e.target.closest || !e.target.closest(".tip-box")) {
+    closeAllTooltips();
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") closeAllTooltips();
+});
 
 /* ---------- screens ---------- */
 const screens = {
@@ -2133,7 +2203,9 @@ const screens = {
         sliderNode("minBrightness", S.minBrightness ?? 0),
         switchRow("minBrightnessWarm", T("Teinte chaude (2700K)", "Warm tint (2700K)"),
           T("Appliquée au plancher anti-noir OLED pour un rendu doux", "Applied to the OLED black floor for a warm glow"),
-          S.minBrightnessWarm !== false),
+          S.minBrightnessWarm !== false,
+          T("Teinte le plancher anti-noir OLED en blanc chaud reposant (2700 K) plutôt qu'en blanc froid. Utile uniquement quand le plancher OLED est supérieur à 0 %.",
+            "Tints the OLED black floor to a relaxing warm white (2700K) instead of cool white. Only applies when the OLED floor is above 0%.")),
         el("div", { class: "curve-box" },
           svgEl("svg", { id: "curve-svg", class: "curve-svg", width: 320, height: 132, viewBox: "0 0 320 132", role: "img", "aria-label": T("Courbe de réponse luminosité, blanc, gamma et plancher OLED", "Response curve for brightness, white, gamma and OLED floor") }),
           el("div", { class: "curve-legend" },
@@ -2162,15 +2234,25 @@ const screens = {
         el("div", { class: "det-body" },
           switchRow("nightEnabled", T("Activer le mode nuit", "Enable night mode"),
             T("Atténue automatiquement les lumières sur la plage horaire choisie", "Automatically dims the lights during the chosen window"),
-            !!S.nightEnabled),
-          el("div", { class: "time-row" },
-            el("span", { class: "grow" }, T("Plage horaire", "Time window")),
-            el("div", { class: "time-pair" },
-              el("label", { for: "nightStart", class: "muted", style: { fontSize: "14px" } }, T("Début", "Start")),
-              el("input", { id: "nightStart", type: "time", value: S.nightStart || "22:30" }),
-              el("label", { for: "nightEnd", class: "muted", style: { fontSize: "14px" } }, T("Fin", "End")),
-              el("input", { id: "nightEnd", type: "time", value: S.nightEnd || "07:00" }),
+            !!S.nightEnabled,
+            T("Réduit automatiquement la luminosité des lampes pendant la plage horaire choisie, sans modifier votre profil actif.",
+              "Automatically lowers light brightness during the chosen hours without altering your active preset.")),
+          el("div", { class: "row", style: { display: "block" } },
+            el("div", { class: "time-row", style: { padding: "0", borderTop: "0" } },
+              el("div", { class: "lbl-wrap" },
+                el("span", null, T("Plage horaire", "Time window")),
+                infoBtnNode("tip-nightWindow", T("Plage horaire", "Time window")),
+              ),
+              el("div", { class: "time-pair" },
+                el("label", { for: "nightStart", class: "muted", style: { fontSize: "14px" } }, T("Début", "Start")),
+                el("input", { id: "nightStart", type: "time", value: S.nightStart || "22:30" }),
+                el("label", { for: "nightEnd", class: "muted", style: { fontSize: "14px" } }, T("Fin", "End")),
+                el("input", { id: "nightEnd", type: "time", value: S.nightEnd || "07:00" }),
+              ),
             ),
+            el("div", { id: "tip-nightWindow", class: "tip-box", role: "note", hidden: true },
+              T("Heures d'activation et d'arrêt automatiques du mode nuit (gère sans souci les plages à cheval sur minuit, ex. 22:30 → 07:00).",
+                "Start and end times for automatic night dimming (handles overnight windows such as 22:30 → 07:00).")),
           ),
           sliderNode("nightBrightnessScale", S.nightBrightnessScale ?? 0.6),
           sliderNode("nightWhiteScale", S.nightWhiteScale ?? 0.5),
@@ -2186,7 +2268,9 @@ const screens = {
           sliderNode("targetFps", S.targetFps ?? 25),
           switchRow("preserveHue", T("Préserver les teintes (> 100 %)", "Preserve hue above 100%"),
             T("Évite la dérive des couleurs vives vers le jaune quand la luminosité dépasse 100 %", "Prevents bright colours shifting toward yellow above 100% brightness"),
-            !!S.preserveHue),
+            !!S.preserveHue,
+            T("Lorsque la luminosité dépasse 100 %, empêche une couleur saturée (ex. rouge ou orange) de virer au jaune/blanc en plafonnant sans déformer sa teinte.",
+              "When brightness exceeds 100%, prevents saturated colours (e.g. red or orange) from shifting toward yellow/white by preserving RGB ratios.")),
         ),
       ),
     );
@@ -2684,27 +2768,56 @@ function statusText() {
 }
 
 const SLIDERS = {
-  brightness:           { label: () => T("Luminosité (couleurs)", "Brightness (colours)"),       min: 10,  max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
-  whiteBrightness:      { label: () => T("Luminosité (blanc)", "White brightness"),              min: 0,   max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
-  saturation:           { label: () => T("Saturation", "Saturation"),                            min: 0,   max: 200,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
-  gamma:                { label: () => T("Gamma (scènes sombres)", "Gamma (dark scenes)"),       min: 0.5, max: 3.0,  step: 0.1, scale: 1,   fmt: v => Number(v).toFixed(1) },
-  minBrightness:        { label: () => T("Plancher anti-noir (OLED)", "OLED black floor"),       min: 0,   max: 25,   step: 1,   scale: 100, fmt: v => Math.round(v) <= 0 ? T("Désactivé", "Off") : Math.round(v) + " %" },
-  smoothingMs:          { label: () => T("Lissage", "Smoothing"),                                min: 0,   max: 1000, step: 50,  scale: 1,   fmt: v => Math.round(v) + " ms" },
-  sceneCut:             { label: () => T("Changement de plan", "Scene cut"),                     min: 10,  max: 105,  step: 5,   scale: 100, fmt: v => Math.round(v) >= 105 ? T("Désactivé", "Off") : Math.round(v) + " %" },
-  spread:               { label: () => T("Diffusion spatiale", "Spatial spread"),                min: 15,  max: 100,  step: 5,   scale: 100, fmt: v => (v / 100).toFixed(2) },
-  targetFps:            { label: () => T("Fréquence", "Frame rate"),                             min: 5,   max: 25,   step: 1,   scale: 1,   fmt: v => Math.round(v) + " fps" },
-  nightBrightnessScale: { label: () => T("Luminosité nuit (couleurs)", "Night brightness"),      min: 10,  max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
-  nightWhiteScale:      { label: () => T("Luminosité nuit (blanc)", "Night white brightness"),   min: 0,   max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %" },
+  brightness:           { label: () => T("Luminosité (couleurs)", "Brightness (colours)"),       min: 10,  max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %",
+    tip: () => T("Puissance lumineuse des couleurs vives. Au-delà de 100 %, booste l'éclat des ampoules pour se rapprocher de l'intensité de l'Ambilight TV.",
+      "Brightness applied to vivid colours. Above 100%, boosts lamp output to match TV Ambilight intensity.") },
+  whiteBrightness:      { label: () => T("Luminosité (blanc)", "White brightness"),              min: 0,   max: 150,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %",
+    tip: () => T("Puissance maximale sur les scènes blanches, grises ou très claires (ciel, neige, pubs). Plus bas = moins d'éblouissement sans ternir les couleurs.",
+      "Brightness cap on white, grey, or bright scenes (sky, snow, ads). Lower reduces glare without dulling colours.") },
+  saturation:           { label: () => T("Saturation", "Saturation"),                            min: 0,   max: 200,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %",
+    tip: () => T("Intensité des couleurs. 100 % = fidèle à l'image ; plus haut = teintes plus vives et marquées ; 0 % = uniquement du blanc/gris.",
+      "Colour vividness. 100% matches the TV; higher yields richer hues; 0% removes colour (white/grey only).") },
+  gamma:                { label: () => T("Gamma (scènes sombres)", "Gamma (dark scenes)"),       min: 0.5, max: 3.0,  step: 0.1, scale: 1,   fmt: v => Number(v).toFixed(1),
+    tip: () => T("Contraste des zones sombres et moyennes. 1,0 = direct et lumineux ; 1,6+ = assombrit les tons moyens pour une ambiance cinéma plus feutrée.",
+      "Contrast in dark and mid tones. 1.0 is direct and bright; 1.6+ deepens darks for a dimmer cinema mood.") },
+  minBrightness:        { label: () => T("Plancher anti-noir (OLED)", "OLED black floor"),       min: 0,   max: 25,   step: 1,   scale: 100, fmt: v => Math.round(v) <= 0 ? T("Désactivé", "Off") : Math.round(v) + " %",
+    tip: () => T("Maintient une très faible lueur constante sur les images totalement noires (génériques, scènes nocturnes) au lieu d'éteindre les lampes.",
+      "Keeps a subtle constant glow on pure-black frames (credits, dark scenes) instead of turning lights completely off.") },
+  smoothingMs:          { label: () => T("Lissage", "Smoothing"),                                min: 0,   max: 1000, step: 50,  scale: 1,   fmt: v => Math.round(v) + " ms",
+    tip: () => T("Douceur des transitions de couleur. Bas (80–150 ms) = très réactif ; élevé (300–600 ms) = fondu doux sans scintillement.",
+      "Colour transition smoothness. Low (80–150 ms) is snappy; high (300–600 ms) gives gentle fades with zero flicker.") },
+  sceneCut:             { label: () => T("Changement de plan", "Scene cut"),                     min: 10,  max: 105,  step: 5,   scale: 100, fmt: v => Math.round(v) >= 105 ? T("Désactivé", "Off") : Math.round(v) + " %",
+    tip: () => T("Seuil de variation qui accélère brutalement la transition lors d'une coupure nette ou d'un flash. Plus bas = réagit plus souvent ; 105 % = désactivé.",
+      "Jump threshold that triggers a fast transition on hard scene cuts or flashes. Lower triggers more often; 105% disables it.") },
+  spread:               { label: () => T("Diffusion spatiale", "Spatial spread"),                min: 15,  max: 100,  step: 5,   scale: 100, fmt: v => (v / 100).toFixed(2),
+    tip: () => T("Largeur de la zone d'écran mélangée pour chaque ampoule. Bas (0,25–0,35) = très localisé ; haut (0,60+) = mélange plus large et homogène.",
+      "How wide a screen edge area is blended for each light. Low (0.25–0.35) is localized; high (0.60+) blends wider and smoother.") },
+  targetFps:            { label: () => T("Fréquence", "Frame rate"),                             min: 5,   max: 25,   step: 1,   scale: 1,   fmt: v => Math.round(v) + " fps",
+    tip: () => T("Nombre de mises à jour Ambilight par seconde envoyées aux lampes Hue (25 fps = fluidité maximale).",
+      "Ambilight updates per second streamed to Hue lights (25 fps = maximum smoothness).") },
+  nightBrightnessScale: { label: () => T("Luminosité nuit (couleurs)", "Night brightness"),      min: 10,  max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %",
+    tip: () => T("Multiplicateur appliqué aux couleurs lorsque le mode nuit est actif (ex. 60 % = luminosité réduite de 40 %).",
+      "Multiplier applied to colour brightness while night mode is active (e.g. 60% = 40% dimmer).") },
+  nightWhiteScale:      { label: () => T("Luminosité nuit (blanc)", "Night white brightness"),   min: 0,   max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %",
+    tip: () => T("Multiplicateur appliqué aux blancs et gris en mode nuit, pour éviter tout éblouissement tard le soir.",
+      "Multiplier applied to whites and greys during night mode to prevent late-night glare.") },
 };
 
 function sliderNode(key, rawVal) {
   const c = SLIDERS[key];
   const val = c.scale === 1 ? Number(rawVal) : Math.round(Number(rawVal) * c.scale);
+  const labelText = c.label();
+  const tipText = c.tip ? c.tip() : "";
+  const tipId = `tip-${key}`;
   return el("div", { class: "row", style: { display: "block" } },
-    el("div", { style: { display: "flex", gap: "8px" } },
-      el("label", { class: "grow", for: key }, c.label()),
+    el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } },
+      el("div", { class: "lbl-wrap" },
+        el("label", { for: key }, labelText),
+        tipText && infoBtnNode(tipId, labelText),
+      ),
       el("span", { class: "muted", id: `${key}-v`, style: { fontVariantNumeric: "tabular-nums" } }, c.fmt(val)),
     ),
+    tipText && el("div", { id: tipId, class: "tip-box", role: "note", hidden: true }, tipText),
     el("input", { type: "range", id: key, min: c.min, max: c.max, step: c.step, value: val }),
   );
 }

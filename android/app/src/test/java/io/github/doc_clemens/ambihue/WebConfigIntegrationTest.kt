@@ -778,6 +778,8 @@ class WebConfigIntegrationTest {
                 assertTrue("Expected tab panel $panel in index.html", htmlBody.contains(""""data-panel": "$panel""""))
             }
             assertTrue("Expected Ambilight aura backdrop in index.html", htmlBody.contains("ambi-aura") && htmlBody.contains("--ambi-grad"))
+            assertTrue("Expected Colors tab info tooltips in index.html", htmlBody.contains("info-btn") && htmlBody.contains("tip-box") && htmlBody.contains("infoBtnNode"))
+            assertTrue("Expected rear fixture left-right alignment in index.html", htmlBody.contains(""""Mur canapé Amp Droite": { x: LIVE_REAR_XS[0]""") && htmlBody.contains(""""Mur canapé Amp Gauche": { x: LIVE_REAR_XS[3]"""))
             assertEquals("Expected strictly 1 <script> tag", 1, Regex("<script\\b", RegexOption.IGNORE_CASE).findAll(htmlBody).count())
             assertEquals("Expected strictly 1 </script> tag", 1, Regex("</script>", RegexOption.IGNORE_CASE).findAll(htmlBody).count())
             assertFalse("Unexpected inline on*= handler in index.html", Regex("""\son[a-z]+\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(htmlBody))

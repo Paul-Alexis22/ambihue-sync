@@ -179,6 +179,21 @@ class TuningUnitTest {
         assertEquals(1.35f, prefs.brightness, eps)
         assertEquals(0.30f, prefs.whiteBrightness, eps)
         assertEquals(0.02f, prefs.minBrightness, eps)
+        // Ambilight Max built-in preset exists, applies cleanly, and cannot be deleted
+        val ambiMax = Presets.find("ambilight_max", prefs.customPresets)!!
+        assertTrue(ambiMax.builtin)
+        assertEquals("Ambilight Max", ambiMax.nameFr)
+        Presets.apply(ambiMax, prefs)
+        assertEquals("ambilight_max", Presets.resolveActivePreset(prefs))
+        assertEquals(1.45f, prefs.brightness, eps)
+        assertEquals(0.85f, prefs.whiteBrightness, eps)
+        assertEquals(1.1f, prefs.gamma, eps)
+        assertEquals(150, prefs.smoothingMs)
+        var threwDeleteAmbiMax = false
+        try { Presets.deleteCustom("ambilight_max", prefs) } catch (_: IllegalArgumentException) { threwDeleteAmbiMax = true }
+        assertTrue(threwDeleteAmbiMax)
+        // Restore cinema for subsequent checks
+        Presets.apply(cinema, prefs)
         // Must never alter pairing, mode, night or lights
         assertEquals("192.168.1.187", prefs.bridgeIp)
         assertEquals("always", prefs.mode)
