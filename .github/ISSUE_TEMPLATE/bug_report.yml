@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a bug or unexpected behaviour
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: AmbiHue Sync version
+      placeholder: "e.g. v0.8.1"
+    validations:
+      required: true
+  - type: input
+    id: tv_model
+    attributes:
+      label: Philips TV model & Android TV / Google TV version
+      placeholder: "e.g. 55OLED810/12 — Google TV (Android 12)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue, expected behaviour, and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics report (System → Diagnostics → Copy report)
+      description: Paste the JSON report (contains no secrets or tokens).
+      render: json
