@@ -635,15 +635,54 @@ const LIVE_BLEND = (base, tint, k) => rgbCss([
   base[1] * (1 - k) + tint[1] * k,
   base[2] * (1 - k) + tint[2] * k,
 ]);
-function liveGradStopNodes(list) {
+// Perceptual sRGB display lift for gamma-compressed / white-capped Hue Entertainment RGB values:
+// preserves exact hue & saturation ratios while rendering active bulbs as luminous light instead of black dots.
+function liveDisplayRgb(rgb, expPow = 0.38) {
+  const t = LIVE_TRIPLET(rgb);
+  const peak = Math.max(t[0], t[1], t[2]);
+  if (peak <= 0) return null;
+  const vis = Math.pow(peak / 255, expPow);
+  const k = (vis * 255) / peak;
+  return [
+    LIVE_CLAMP(Math.round(t[0] * k), 0, 255),
+    LIVE_CLAMP(Math.round(t[1] * k), 0, 255),
+    LIVE_CLAMP(Math.round(t[2] * k), 0, 255),
+  ];
+}
+function liveBulbPaint(rgb, isActive, muted, isId) {
+  if (isId) {
+    const lit = Array.isArray(rgb) && (Number(rgb[0]) || 0) + (Number(rgb[1]) || 0) + (Number(rgb[2]) || 0) > 0;
+    return { lit, core: lit ? "#ffffff" : "#3a4152", glow: "#ffffff", vis: lit ? 1 : 0, glowArr: lit ? [255, 255, 255] : null };
+  }
+  if (!isActive || muted) {
+    return { lit: false, core: "#677087", glow: "#677087", vis: 0, glowArr: null };
+  }
+  const coreArr = liveDisplayRgb(rgb, 0.30);
+  if (!coreArr) {
+    return { lit: false, core: "#3a4152", glow: "#3a4152", vis: 0, glowArr: null };
+  }
+  const glowArr = liveDisplayRgb(rgb, 0.38) || coreArr;
+  const t = LIVE_TRIPLET(rgb);
+  const peak = Math.max(t[0], t[1], t[2]) / 255;
+  const vis = LIVE_CLAMP(Math.pow(peak, 0.42), 0.24, 1);
+  return { lit: true, core: rgbCss(coreArr), glow: rgbCss(glowArr), vis, glowArr };
+}
+function liveGradStopNodes(list, liftPow = 0) {
   if (!Array.isArray(list) || !list.length) {
     return [svgEl("stop", { offset: "0%", "stop-color": "#343a4a" }), svgEl("stop", { offset: "100%", "stop-color": "#343a4a" })];
   }
+  const toCol = c => {
+    if (liftPow > 0) {
+      const lifted = liveDisplayRgb(c, liftPow);
+      return lifted ? rgbCss(lifted) : "#3a4152";
+    }
+    return rgbCss(c);
+  };
   if (list.length === 1) {
-    const c = rgbCss(list[0]);
+    const c = toCol(list[0]);
     return [svgEl("stop", { offset: "0%", "stop-color": c }), svgEl("stop", { offset: "100%", "stop-color": c })];
   }
-  return list.map((c, i) => svgEl("stop", { offset: `${Math.round((i / (list.length - 1)) * 100)}%`, "stop-color": rgbCss(c) }));
+  return list.map((c, i) => svgEl("stop", { offset: `${Math.round((i / (list.length - 1)) * 100)}%`, "stop-color": toCol(c) }));
 }
 
 function liveMakeCam(cam, tgt, f, cx, cy) {
@@ -977,6 +1016,7 @@ function buildLiveStaticView(viewName) {
     room.push(liveLine(proj, [-0.985, 0.38, -0.21], [-0.985, -0.78, -0.21], { stroke: "rgba(255,255,255,0.36)", "stroke-width": "1.5" }));
 
     // Physical 4-spot black/oak fixtures (TV wall + rear wall behind right half of sofa)
+    // All 4 sockets carry grey idle placeholders (auto-hidden per slot when a live Hue channel occupies it)
     const drawFixture = (wallId, yWall, yOff, xs) => {
       const mid = (xs[0] + xs[xs.length - 1]) / 2, zF = 0.68;
       const can = proj(mid, yWall, zF + 0.01);
@@ -985,10 +1025,10 @@ function buildLiveStaticView(viewName) {
       furn.push(liveLine(proj, [xs[0], yWall, zF], [xs[xs.length - 1], yWall, zF], { stroke: "rgba(255,255,255,0.22)", "stroke-width": "0.7", "stroke-linecap": "round" }));
       xs.forEach((sx, si) => {
         const sp = proj(sx, yWall + yOff, zF);
+        const bp = proj(sx, wallId === "tv" ? 0.96 : -0.96, zF);
+        const br = ((isThreeQ ? 3.5 : 4.5) * bp.scale).toFixed(1);
         furn.push(svgEl("rect", { x: (sp.x - 2.1).toFixed(1), y: (sp.y - 2.8).toFixed(1), width: "4.2", height: "5.2", rx: "1.2", fill: "#c69f72", stroke: "#181c26", "stroke-width": "0.6" }));
-        if (si === 1 || si === 2) {
-          furn.push(svgEl("circle", { id: `lv-dec-${wallId}-${si}`, cx: sp.x.toFixed(1), cy: (sp.y - 3.6).toFixed(1), r: "2.2", fill: "#9ea8bd", opacity: "0.72", stroke: "rgba(255,255,255,0.32)", "stroke-width": "0.5" }));
-        }
+        furn.push(svgEl("circle", { id: `lv-dec-${wallId}-${si}`, cx: bp.x.toFixed(1), cy: bp.y.toFixed(1), r: br, fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" }));
       });
     };
     drawFixture("tv", 0.965, -0.02, [0.06, 0.23, 0.39, 0.56]);
@@ -1094,11 +1134,13 @@ function buildLiveStaticView(viewName) {
     items.forEach(it => furn.push(...it.n));
 
     if (!isThreeQ) {
-      const rx1 = 178 + (-0.02) * 134, rx2 = 178 + 0.50 * 134;
-      furn.push(svgEl("g", { id: "lv-rear-bar", style: { display: "none" } },
+      const rearXs = [-0.02, 0.15, 0.33, 0.50];
+      const rx1 = 178 + rearXs[0] * 134, rx2 = 178 + rearXs[rearXs.length - 1] * 134;
+      furn.push(svgEl("g", { id: "lv-rear-bar" },
         svgEl("rect", { x: (rx1 - 80).toFixed(1), y: 196, width: (rx2 - rx1 + 96).toFixed(1), height: 20, rx: 10, fill: "rgba(13,16,24,0.74)", stroke: "rgba(255,255,255,0.16)", "stroke-width": "0.8" }),
         svgEl("text", { x: (rx1 - 14).toFixed(1), y: 209, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.68)" }, rearLbl),
         svgEl("line", { x1: rx1.toFixed(1), y1: 206, x2: rx2.toFixed(1), y2: 206, stroke: "rgba(255,255,255,0.30)", "stroke-width": "1.4", "stroke-dasharray": "3 2.5" }),
+        rearXs.map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: (178 + sx * 134).toFixed(1), cy: 206, r: "4.4", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
       ));
     }
   } else if (viewName === "front") {
@@ -1124,7 +1166,7 @@ function buildLiveStaticView(viewName) {
     [0.06, 0.23, 0.39, 0.56].forEach((sx, si) => {
       const x = px(sx);
       furn.push(svgEl("rect", { x: (x - 2.4).toFixed(1), y: (fy - 3.2).toFixed(1), width: "4.8", height: "6.2", rx: "1.4", fill: "#c69f72" }));
-      if (si === 1 || si === 2) furn.push(svgEl("circle", { id: `lv-dec-tv-${si}`, cx: x.toFixed(1), cy: (fy - 4.4).toFixed(1), r: "2.6", fill: "#9ea8bd", opacity: "0.72" }));
+      furn.push(svgEl("circle", { id: `lv-dec-tv-${si}`, cx: x.toFixed(1), cy: fy.toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" }));
     });
 
     const cabX = 90, cabY = 154, cabW = 172, cabH = 30, tvX = 108, tvY = 74, tvW = 136, tvH = 76;
@@ -1144,9 +1186,10 @@ function buildLiveStaticView(viewName) {
       svgEl("rect", { x: tvX, y: tvY, width: tvW, height: tvH, rx: 4, fill: "url(#live-oled)", stroke: "rgba(255,255,255,0.40)", "stroke-width": "1.2" }),
     );
     standbyNode = svgEl("circle", { cx: tvX + tvW / 2, cy: tvY + tvH - 4, r: "1.4", fill: "rgba(255,255,255,0.68)" });
-    furn.push(svgEl("g", { id: "lv-rear-bar", style: { display: "none" } },
+    furn.push(svgEl("g", { id: "lv-rear-bar" },
       svgEl("text", { x: (px(-0.02) - 13).toFixed(1), y: 203, "text-anchor": "end", "font-size": "8", fill: "rgba(255,255,255,0.66)" }, rearLbl),
       svgEl("line", { x1: px(-0.02).toFixed(1), y1: 200, x2: px(0.50).toFixed(1), y2: 200, stroke: "rgba(255,255,255,0.32)", "stroke-width": "1.3", "stroke-dasharray": "3 2" }),
+      [-0.02, 0.15, 0.33, 0.50].map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: px(sx).toFixed(1), cy: 200, r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
     ));
   } else {
     const px = x => 170 + LIVE_CLAMP(x, -1.0, 1.35) * 134;
@@ -1174,7 +1217,9 @@ function buildLiveStaticView(viewName) {
       svgEl("rect", { x: px(-0.60).toFixed(1), y: 24, width: (px(0.60) - px(-0.60)).toFixed(1), height: 18, rx: 3, fill: "#ad875e", stroke: "rgba(255,244,224,0.36)", "stroke-width": "0.8" }),
       svgEl("rect", { x: px(-0.47).toFixed(1), y: 28, width: (px(0.47) - px(-0.47)).toFixed(1), height: "5.5", rx: "2.5", fill: "#10141e", stroke: "rgba(255,255,255,0.48)", "stroke-width": "1" }),
       svgEl("line", { x1: px(0.06).toFixed(1), y1: 22, x2: px(0.56).toFixed(1), y2: 22, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      ...[0.06, 0.23, 0.39, 0.56].map((sx, si) => svgEl("circle", { id: `lv-dec-tv-${si}`, cx: px(sx).toFixed(1), cy: py(0.96).toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
       svgEl("line", { x1: px(-0.02).toFixed(1), y1: 197, x2: px(0.50).toFixed(1), y2: 197, stroke: "#121620", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      ...[-0.02, 0.15, 0.33, 0.50].map((sx, si) => svgEl("circle", { id: `lv-dec-rear-${si}`, cx: px(sx).toFixed(1), cy: py(-0.96).toFixed(1), r: "4.8", fill: "#6e778c", opacity: "0.88", stroke: "rgba(255,255,255,0.42)", "stroke-width": "0.8" })),
       svgEl("path", { id: "lv-tbl-top", d: liveSmoothClosedPath(tbl2d, 0.22), fill: "#b8956c", stroke: "rgba(255,248,232,0.42)", "stroke-width": "0.9" }),
     );
     const drawTopCushion = (x1, x2, y1, y2, fill) => {
@@ -1296,11 +1341,14 @@ function renderLiveVisualizer(resp) {
     }
   });
 
-  // Compute subtle rear-lamp tint on rear wall & cream sofa
+  // Compute subtle rear-lamp tint on rear wall & cream sofa (using perceptually lifted real bulb colors)
   const rearCols = [];
   if (isActive) {
     groups.forEach(g => {
-      if (!g.muted && g.pts.length === 1 && g.pts[0].wall === "rear") rearCols.push(g.pts[0].rgb);
+      if (!g.muted && g.pts.length === 1 && g.pts[0].wall === "rear") {
+        const lifted = liveDisplayRgb(g.pts[0].rgb, 0.38);
+        if (lifted) rearCols.push(lifted);
+      }
     });
   }
   const rearTint = rearCols.length ? LIVE_AVG_RGB(rearCols) : null;
@@ -1325,18 +1373,18 @@ function renderLiveVisualizer(resp) {
   setGradStops("live-oled", hasEdges ? [LIVE_BLEND([15, 18, 27], leftAvg, 0.08), LIVE_BLEND([11, 13, 20], rightAvg, 0.08)] : ["#0e111a", "#0b0e15"]);
   setGradStops("live-oak-top", hasEdges ? [LIVE_BLEND([188, 152, 110], leftAvg, 0.14), LIVE_BLEND([174, 139, 99], rightAvg, 0.14)] : ["#b59168", "#a6835c"]);
   setGradStops("live-sofa-top", [
-    rearTint ? LIVE_BLEND([206, 199, 188], rearTint, 0.17) : "#cac3b7",
+    rearTint ? LIVE_BLEND([206, 199, 188], rearTint, 0.19) : "#cac3b7",
     hasEdges ? LIVE_BLEND([186, 179, 168], bottomAvg, 0.09) : "#b9b1a5",
   ]);
-  setGradStops("live-pillow", rearTint ? [LIVE_BLEND([218, 211, 199], rearTint, 0.18), LIVE_BLEND([178, 171, 160], rearTint, 0.13)] : ["#d6cfc3", "#b3aba0"]);
-  setGradStops("live-pillow-back", rearTint ? [LIVE_BLEND([196, 189, 178], rearTint, 0.18), LIVE_BLEND([156, 150, 140], rearTint, 0.14)] : ["#c2bbb0", "#9e978c"]);
+  setGradStops("live-pillow", rearTint ? [LIVE_BLEND([218, 211, 199], rearTint, 0.20), LIVE_BLEND([178, 171, 160], rearTint, 0.15)] : ["#d6cfc3", "#b3aba0"]);
+  setGradStops("live-pillow-back", rearTint ? [LIVE_BLEND([196, 189, 178], rearTint, 0.20), LIVE_BLEND([156, 150, 140], rearTint, 0.16)] : ["#c2bbb0", "#9e978c"]);
   setGradStops("live-front-wall", isActive ? ["#525c72", "#4b5469", "#555f75"] : ["#464f63", "#40495c", "#485166"]);
   setGradStops("live-top-floor", isActive ? ["#4d566b", "#485165", "#525c72"] : ["#434b5e", "#3f4759", "#475064"]);
 
   const wallL = svg.querySelector("#lv-wall-l");
   if (wallL) wallL.setAttribute("fill", isActive ? "#4f586e" : "#454e62");
   const wallR = svg.querySelector("#lv-wall-r");
-  if (wallR) wallR.setAttribute("fill", rearTint ? LIVE_BLEND([82, 91, 112], rearTint, 0.22) : (isActive ? "#525b71" : "#475064"));
+  if (wallR) wallR.setAttribute("fill", rearTint ? LIVE_BLEND([82, 91, 112], rearTint, 0.24) : (isActive ? "#525b71" : "#475064"));
   const tblTop = svg.querySelector("#lv-tbl-top");
   if (tblTop) tblTop.setAttribute("fill", hasEdges ? LIVE_BLEND([192, 156, 114], bottomAvg, 0.16) : "#b8956c");
   const tblHi = svg.querySelector("#lv-tbl-hi");
@@ -1347,8 +1395,8 @@ function renderLiveVisualizer(resp) {
   const standbyEl = svg.querySelector("#lv-standby");
   if (standbyEl) standbyEl.style.display = isActive ? "none" : "";
   const rearBarEl = svg.querySelector("#lv-rear-bar");
-  if (rearBarEl) rearBarEl.style.display = hasRearAnchored ? "" : "none";
-  ["tv-1", "tv-2", "rear-1", "rear-2"].forEach(slot => {
+  if (rearBarEl) rearBarEl.style.display = (!isActive || hasRearAnchored) ? "" : "none";
+  ["tv-0", "tv-1", "tv-2", "tv-3", "rear-0", "rear-1", "rear-2", "rear-3"].forEach(slot => {
     const dec = svg.querySelector(`#lv-dec-${slot}`);
     if (dec) dec.style.display = occupiedSlots.has(slot) ? "none" : "";
   });
@@ -1358,22 +1406,25 @@ function renderLiveVisualizer(resp) {
   const lampNodes = [];
   const stripDefs = [];
   let hasDepthLight = false;
+  const screenBlend = { mixBlendMode: "screen" };
 
   const makeStripNode = (g, polyPts, fx, fy, lx, ly, hasRoundJoin) => {
     const label = g.name;
     const aria = `${T("Identifier", "Identify")} ${label}`;
     const samePt = Math.abs(lx - fx) < 1 && Math.abs(ly - fy) < 1;
-    const solid = samePt ? rgbCss(LIVE_AVG_RGB(g.pts.map(pt => pt.rgb))) : null;
+    const avgLifted = liveDisplayRgb(LIVE_AVG_RGB(g.pts.map(pt => pt.rgb), [0, 0, 0]), 0.34);
+    const anyLit = g.pts.some(pt => (pt.rgb[0] + pt.rgb[1] + pt.rgb[2]) > 0);
+    const solid = samePt ? (avgLifted ? rgbCss(avgLifted) : "#3a4152") : null;
     if (!samePt) {
       stripDefs.push(svgEl("linearGradient", {
         id: `live-strip-${g.gIdx}`, gradientUnits: "userSpaceOnUse",
         x1: fx.toFixed(1), y1: fy.toFixed(1), x2: lx.toFixed(1), y2: ly.toFixed(1),
-      }, liveGradStopNodes(g.pts.map(pt => pt.rgb))));
+      }, liveGradStopNodes(g.pts.map(pt => pt.rgb), 0.34)));
     }
-    const paint = g.isId ? "#ffffff" : ((!isActive || g.muted) ? "#5a6378" : (solid || `url(#live-strip-${g.gIdx})`));
+    const paint = g.isId ? (anyLit ? "#ffffff" : "#3a4152") : ((!isActive || g.muted) ? "#5a6378" : (solid || `url(#live-strip-${g.gIdx})`));
     const joinAttr = hasRoundJoin ? { "stroke-linejoin": "round" } : {};
     return svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
-      isActive && !g.muted && svgEl("polyline", Object.assign({ points: polyPts, fill: "none", stroke: paint, "stroke-width": "7.5", "stroke-linecap": "round", opacity: hasRoundJoin ? "0.82" : "0.8", filter: "url(#live-blur-orb)" }, joinAttr)),
+      isActive && !g.muted && anyLit && svgEl("polyline", Object.assign({ points: polyPts, fill: "none", stroke: paint, "stroke-width": "7.5", "stroke-linecap": "round", opacity: hasRoundJoin ? "0.86" : "0.84", filter: "url(#live-blur-orb)", style: screenBlend }, joinAttr)),
       svgEl("polyline", Object.assign({ points: polyPts, fill: "none", stroke: paint, "stroke-width": "3.6", "stroke-linecap": "round" }, joinAttr, g.muted ? { "stroke-dasharray": "4 3", opacity: "0.72" } : null)),
       svgEl("polyline", { points: polyPts, fill: "none", stroke: "rgba(0,0,0,0)", "stroke-width": "15" }),
       svgEl("title", null, label),
@@ -1422,32 +1473,32 @@ function renderLiveVisualizer(resp) {
         lampNodes.push(makeStripNode(g, polyPts, f.x, f.y, l.x, l.y, true));
       } else {
         const pt = g.pts[0], p = pt.p, fp = pt.fp;
-        const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
+        const bp = liveBulbPaint(pt.rgb, isActive, g.muted, g.isId);
         const orbR = (pt.anchored ? (isThreeQ ? 3.8 : 5.2) : 7.0) * p.scale;
-        if (isActive && !g.muted) {
+        if (bp.lit) {
           if (!isThreeQ && pt.wall === "rear" && pt.anchored) {
-            washNodes.push(svgEl("ellipse", { cx: p.x.toFixed(1), cy: 202, rx: 34, ry: 18, fill: liveCol, opacity: "0.30", filter: "url(#live-blur-lamp)" }));
+            washNodes.push(svgEl("ellipse", { cx: p.x.toFixed(1), cy: 202, rx: 34, ry: 18, fill: bp.glow, opacity: (0.48 * bp.vis).toFixed(2), filter: "url(#live-blur-lamp)", style: screenBlend }));
           } else {
             washNodes.push(
-              svgEl("ellipse", { cx: p.x.toFixed(1), cy: (p.y + 3).toFixed(1), rx: (28 * p.scale).toFixed(1), ry: (20 * p.scale).toFixed(1), fill: liveCol, opacity: "0.38", filter: "url(#live-blur-lamp)" }),
-              svgEl("polygon", { points: `${p.x.toFixed(1)},${p.y.toFixed(1)} ${(p.x - 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)} ${(p.x + 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)}`, fill: liveCol, opacity: "0.18", filter: "url(#live-blur-lamp)" }),
+              svgEl("ellipse", { cx: p.x.toFixed(1), cy: (p.y + 3).toFixed(1), rx: (30 * p.scale).toFixed(1), ry: (22 * p.scale).toFixed(1), fill: bp.glow, opacity: (0.58 * bp.vis).toFixed(2), filter: "url(#live-blur-lamp)", style: screenBlend }),
+              svgEl("polygon", { points: `${p.x.toFixed(1)},${p.y.toFixed(1)} ${(p.x - 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)} ${(p.x + 16 * p.scale).toFixed(1)},${(p.y + 34 * p.scale).toFixed(1)}`, fill: bp.glow, opacity: (0.28 * bp.vis).toFixed(2), filter: "url(#live-blur-lamp)", style: screenBlend }),
             );
           }
         }
         if (!pt.anchored) {
           lampNodes.push(
             svgEl("line", { x1: fp.x.toFixed(1), y1: fp.y.toFixed(1), x2: p.x.toFixed(1), y2: p.y.toFixed(1), stroke: "rgba(255,255,255,0.38)", "stroke-width": "1", "stroke-dasharray": "2.5 2" }),
-            svgEl("ellipse", { cx: fp.x.toFixed(1), cy: fp.y.toFixed(1), rx: "6.5", ry: "2.6", fill: (!isActive || g.muted) ? "rgba(255,255,255,0.18)" : liveCol, opacity: "0.50" }),
+            svgEl("ellipse", { cx: fp.x.toFixed(1), cy: fp.y.toFixed(1), rx: "6.5", ry: "2.6", fill: bp.lit ? bp.glow : "rgba(255,255,255,0.18)", opacity: "0.55" }),
             svgEl("circle", { cx: fp.x.toFixed(1), cy: fp.y.toFixed(1), r: "1.8", fill: "rgba(255,255,255,0.62)" }),
           );
         }
         const rearRing = (!isThreeQ && pt.wall === "rear" && pt.anchored);
         lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
           g.isId && svgEl("circle", { class: "ring", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR + 3.4).toFixed(1), fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR * 2.1).toFixed(1), fill: liveCol, opacity: "0.62", filter: "url(#live-blur-orb)" }),
+          bp.lit && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR * 2.3).toFixed(1), fill: bp.glow, opacity: (0.82 * bp.vis).toFixed(2), filter: "url(#live-blur-orb)", style: screenBlend }),
           rearRing && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR + 2.8).toFixed(1), fill: "none", stroke: "rgba(255,255,255,0.40)", "stroke-width": "0.95", "stroke-dasharray": "2.5 2" }),
-          svgEl("circle", { class: "orb-core", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: orbR.toFixed(1), fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: (p.x - 1.0).toFixed(1), cy: (p.y - 1.0).toFixed(1), r: (orbR * 0.36).toFixed(1), fill: "#ffffff", opacity: "0.72" }),
+          svgEl("circle", { class: "orb-core", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: orbR.toFixed(1), fill: bp.core, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.85)", "stroke-width": g.isId ? "2" : "1.1" }),
+          bp.lit && svgEl("circle", { cx: (p.x - 1.0).toFixed(1), cy: (p.y - 1.0).toFixed(1), r: (orbR * 0.36).toFixed(1), fill: "#ffffff", opacity: (0.78 * bp.vis).toFixed(2) }),
           g.muted && svgEl("line", { x1: (p.x - orbR * 0.72).toFixed(1), y1: (p.y + orbR * 0.72).toFixed(1), x2: (p.x + orbR * 0.72).toFixed(1), y2: (p.y - orbR * 0.72).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
           svgEl("title", null, label),
         ));
@@ -1474,16 +1525,17 @@ function renderLiveVisualizer(resp) {
       } else {
         const pt = g.pts[0], isRear = pt.wall === "rear" && pt.anchored;
         const cx = px(pt.x), cy = isRear ? 200 : py(pt.z);
-        const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
+        const bp = liveBulbPaint(pt.rgb, isActive, g.muted, g.isId);
         const orbR = pt.anchored ? 5.5 : 6.2;
         const isDepth = pt.y < 0.55;
         if (isDepth && !isRear) hasDepthLight = true;
-        if (isActive && !g.muted) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 24, fill: liveCol, opacity: "0.32", filter: "url(#live-blur-lamp)" }));
+        if (bp.lit) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 26, fill: bp.glow, opacity: (0.50 * bp.vis).toFixed(2), filter: "url(#live-blur-lamp)", style: screenBlend }));
         lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
           g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR + 3.0).toFixed(1), fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR * 2.0).toFixed(1), fill: liveCol, opacity: "0.58", filter: "url(#live-blur-orb)" }),
+          bp.lit && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR * 2.2).toFixed(1), fill: bp.glow, opacity: (0.78 * bp.vis).toFixed(2), filter: "url(#live-blur-orb)", style: screenBlend }),
           isDepth && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR + 3.1).toFixed(1), fill: "none", stroke: "rgba(255,255,255,0.44)", "stroke-width": "1", "stroke-dasharray": "2.5 2" }),
-          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: orbR.toFixed(1), fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
+          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: orbR.toFixed(1), fill: bp.core, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.85)", "stroke-width": g.isId ? "2" : "1.1" }),
+          bp.lit && svgEl("circle", { cx: (cx - 1.0).toFixed(1), cy: (cy - 1.0).toFixed(1), r: (orbR * 0.34).toFixed(1), fill: "#ffffff", opacity: (0.74 * bp.vis).toFixed(2) }),
           g.muted && svgEl("line", { x1: (cx - 4.0).toFixed(1), y1: (cy + 4.0).toFixed(1), x2: (cx + 4.0).toFixed(1), y2: (cy - 4.0).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
           svgEl("title", null, label),
         ));
@@ -1507,13 +1559,14 @@ function renderLiveVisualizer(resp) {
         lampNodes.push(makeStripNode(g, polyPts, px(f.x), py(f.y), px(l.x), py(l.y), false));
       } else {
         const pt = g.pts[0], cx = px(pt.x), cy = py(pt.y);
-        const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
+        const bp = liveBulbPaint(pt.rgb, isActive, g.muted, g.isId);
         const orbR = pt.anchored ? 5.6 : 6.4;
-        if (isActive && !g.muted) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 26, fill: liveCol, opacity: "0.34", filter: "url(#live-blur-lamp)" }));
+        if (bp.lit) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 28, fill: bp.glow, opacity: (0.52 * bp.vis).toFixed(2), filter: "url(#live-blur-lamp)", style: screenBlend }));
         lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
           g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR + 3.0).toFixed(1), fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR * 2.0).toFixed(1), fill: liveCol, opacity: "0.6", filter: "url(#live-blur-orb)" }),
-          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: orbR.toFixed(1), fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.78)", "stroke-width": g.isId ? "2" : "1.1" }),
+          bp.lit && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR * 2.2).toFixed(1), fill: bp.glow, opacity: (0.80 * bp.vis).toFixed(2), filter: "url(#live-blur-orb)", style: screenBlend }),
+          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: orbR.toFixed(1), fill: bp.core, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
+          bp.lit && svgEl("circle", { cx: (cx - 1.0).toFixed(1), cy: (cy - 1.0).toFixed(1), r: (orbR * 0.34).toFixed(1), fill: "#ffffff", opacity: (0.74 * bp.vis).toFixed(2) }),
           g.muted && svgEl("line", { x1: (cx - 4.0).toFixed(1), y1: (cy + 4.0).toFixed(1), x2: (cx + 4.0).toFixed(1), y2: (cy - 4.0).toFixed(1), stroke: "rgba(255,255,255,0.86)", "stroke-width": "1.35", "stroke-linecap": "round" }),
           svgEl("title", null, label),
         ));
@@ -1547,12 +1600,13 @@ function renderLiveVisualizer(resp) {
       const btn = btns[idx];
       if (!btn) return;
       const isStrip = g.pts.length >= 2;
-      const avg = LIVE_AVG_RGB(g.pts.map(pt => pt.rgb));
-      const baseCol = (!isActive || g.muted) ? "#5a6072" : rgbCss(avg);
+      const avgRaw = LIVE_AVG_RGB(g.pts.map(pt => pt.rgb), [0, 0, 0]);
+      const avgLifted = liveDisplayRgb(avgRaw, 0.34);
+      const baseCol = (!isActive || g.muted) ? "#5a6072" : (avgLifted ? rgbCss(avgLifted) : "#3a4152");
       const swatchBg = (isStrip && isActive && !g.muted)
-        ? `linear-gradient(90deg,${g.pts.map(pt => rgbCss(pt.rgb)).join(",")})`
+        ? `linear-gradient(90deg,${g.pts.map(pt => { const c = liveDisplayRgb(pt.rgb, 0.34); return c ? rgbCss(c) : "#3a4152"; }).join(",")})`
         : baseCol;
-      const swatchGlow = (isActive && !g.muted) ? baseCol : "transparent";
+      const swatchGlow = (isActive && !g.muted && avgLifted) ? baseCol : "transparent";
       btn.classList.toggle("off", g.muted);
       btn.classList.toggle("id", g.isId);
       const sw = btn.firstElementChild;
