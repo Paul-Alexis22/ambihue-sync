@@ -917,11 +917,26 @@ class WebConfigIntegrationTest {
             fun rawReq(raw: String, timeoutMs: Int = 3000): Pair<Int, String> =
                 java.net.Socket("127.0.0.1", hardened.boundPort).use { s ->
                     s.soTimeout = timeoutMs
-                    s.getOutputStream().apply {
-                        write(raw.toByteArray(Charsets.UTF_8))
-                        flush()
+                    if (raw.isNotEmpty()) {
+                        s.getOutputStream().apply {
+                            write(raw.toByteArray(Charsets.UTF_8))
+                            flush()
+                        }
                     }
-                    val resp = s.getInputStream().bufferedReader().readText()
+                    // On Windows, immediate 429 socket close before draining unread request bytes can emit TCP RST after the full response.
+                    val buf = java.io.ByteArrayOutputStream()
+                    val tmp = ByteArray(1024)
+                    val ins = s.getInputStream()
+                    try {
+                        while (true) {
+                            val n = ins.read(tmp)
+                            if (n < 0) break
+                            buf.write(tmp, 0, n)
+                        }
+                    } catch (e: java.net.SocketException) {
+                        if (buf.size() == 0) throw e
+                    }
+                    val resp = buf.toString("UTF-8")
                     val code = resp.lineSequence().firstOrNull()?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: -1
                     code to resp
                 }
@@ -934,9 +949,9 @@ class WebConfigIntegrationTest {
             val s1 = java.net.Socket("127.0.0.1", hardened.boundPort)
             val s2 = java.net.Socket("127.0.0.1", hardened.boundPort)
             try {
-                // Give accept loop a brief moment to acquire the 2 slots
+                // Give accept loop a brief moment to acquire the 2 slots; 3rd socket is rejected immediately on accept
                 Thread.sleep(60)
-                val (capCode, capResp) = rawReq("GET / HTTP/1.1\r\nHost: 127.0.0.1:${hardened.boundPort}\r\nConnection: close\r\n\r\n")
+                val (capCode, capResp) = rawReq("")
                 assertEquals("expected 429 on 3rd concurrent socket from same IP", 429, capCode)
                 assertTrue("expected Retry-After header", capResp.contains("Retry-After:"))
             } finally {

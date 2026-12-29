@@ -10,11 +10,22 @@ Contributions — especially Philips TV model compatibility reports, bug fixes, 
 
 ## Running Checks Locally
 
-All pull requests must pass unit/integration tests, Android Lint, and a release build:
+All pull requests must pass shell syntax checks, unit/integration tests, Android Lint, and a minified release build:
 
 ```bash
+bash -n build.sh
 cd android
 gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
+```
+
+Windows PowerShell helper:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-apk.ps1
+```
+
+Git Bash / Linux helper:
+```bash
+sh build.sh
 ```
 
 ## Key Invariants

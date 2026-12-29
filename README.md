@@ -34,14 +34,14 @@ AmbiHue Sync runs as a lightweight foreground service (~700 KB R8-minified APK) 
 - **TV D-pad controls:** Pause/Resume, cycle presets, and 2-step QR token rotation directly from the TV remote.
 - **Embedded mobile web UI (EN / FR, PWA):** scan the TV QR code to open the local 4-tab web interface (*Home*, *Colours*, *Lights*, *System*) — no companion app required.
 - **Live "Salon 2.5D" visualizer:** real-time 4-view SVG preview (*2.5D Room*, *3/4 Angle*, *Front*, *Top*) driven by your Hue Entertainment Area's actual 3D `(x, y, z)` coordinates (supporting multi-bulb fixtures and continuous Gradient ribbons), with automatic layout refresh while open and tap-to-identify blinking per lamp.
-- **Fine colour tuning & Gradient strips:** built-in & custom presets, interactive response curve (gamma, brightness, white cap, saturation, *Preserve hue* > 100%, OLED black floor with warm tint), automatic night schedule, per-light enable/gain overrides, JSON config export/import, and 5-point Gradient strip support (*Fast* 3-segment DTLS or *Precise* 5-point CLIP v2 REST).
+- **Fine colour tuning & Gradient strips:** 6 built-in presets (*Cinema*, *Ambilight Max*, *Gaming / Sports*, *Relaxed*, *Night*, *Default*) + custom presets, interactive response curve, inline `i` help tooltips on every colour/fine-tuning control, OLED black floor with warm tint, automatic night schedule, per-light enable/gain overrides, JSON config export/import, and 5-point Gradient strip support (*Fast* 3-segment DTLS or *Precise* 5-point CLIP v2 REST).
 - **Local automation API:** `POST /api/toggle` and `GET /api/state` with built-in copyable snippets for **Home Assistant**, **Android** shortcuts, and `curl`.
 - **Hardened for home LANs:** TOFU X.509 SHA-256 TLS pinning for TV & Hue Bridge, Android Keystore AES-256-GCM at-rest encryption for credentials/tokens, `#t=` QR fragment + header-only `X-Token`, anti-DNS-Rebinding `Host`/`Origin`/Fetch Metadata guards, Slowloris deadline + per-IP connection cap + LRU rate-limiter, zero-`.innerHTML` DOM/SVG with CSP SHA-256 + `require-trusted-types-for 'script'`, and Android Auto Backup exclusions.
 
 ## Compatibility & Prerequisites
 
-- **TV:** Philips Android TV / Google TV (Android 8.0 / API 26+) with Ambilight and local JointSpace v6 HTTPS API (`port 1926`).
-  - *[TO COMPLETE: List of confirmed tested Philips TV model numbers, e.g. `55OLED810/12`, plus any known unsupported models — feel free to submit yours via the [TV Compatibility issue template](.github/ISSUE_TEMPLATE/tv_compatibility.yml)]*
+- **TV:** Philips Android TV / Google TV (Android 8.0 / API 26+) with Ambilight and local JointSpace v6 HTTPS API (`port 1926`) — confirmed tested on **Philips 65OLED950/12** (Ambilight 4-sided, Google TV).
+  - Tested another Philips model? Share yours via the [TV Compatibility issue template](.github/ISSUE_TEMPLATE/tv_compatibility.yml).
 - **Hue:** Philips Hue Bridge v2 (square model) with colour lights or Gradient strips and an **Entertainment Area** created in the Philips Hue app.
 - **Network:** TV, Hue Bridge, and setup phone on the same local network.
 
@@ -127,8 +127,8 @@ gradle --no-daemon assembleRelease
 gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
 ```
 
-- Release APK output: `android/app/build/outputs/apk/release/app-release.apk` (~700 KB, R8 minified).
-- **Windows helper script** ([`build-apk.ps1`](build-apk.ps1) — downloads pinned Android CLI tools & Gradle with SHA-256 verification and copies the APK to `AmbiHueSync.apk`):
+- Release APK output: `android/app/build/outputs/apk/release/app-release.apk` (~700 KB, R8 minified & resource-shrunk).
+- **Windows PowerShell helper script** ([`build-apk.ps1`](build-apk.ps1) — auto-detects JDK 17/21, applies Windows SSL truststore, downloads pinned Android CLI tools & Gradle 8.9 with SHA-256 verification, runs `testReleaseUnitTest` + `lintRelease` + `assembleRelease`, verifies APK signature, and copies to `AmbiHueSync.apk`):
   ```powershell
   .\build-apk.ps1
   ```
@@ -136,8 +136,22 @@ gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\build-apk.ps1
   ```
+- **Git Bash / Linux helper script** ([`build.sh`](build.sh) — auto-detects JDK 17/21, Android SDK, and Windows SSL truststore):
+  ```bash
+  sh build.sh
+  ```
+- **Release signing:** supports CI environment variables (`SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`) or local `android/keystore.properties` (never committed), falling back to the debug keystore unless `REQUIRE_RELEASE_SIGNING=true`.
 - Legacy reference prototype (Python): [`prototype/`](prototype/) — kept for historical reference only; the Android app is self-contained.
 - Full version history: [`CHANGELOG.md`](CHANGELOG.md).
+
+## Companion Apps (Philips Google TV Suite)
+
+AmbiHue Sync is built alongside **QuickTouch** as part of a lightweight, 100% local open-source suite for Philips Ambilight Google TVs:
+
+| App | Purpose | Network |
+| :--- | :--- | :--- |
+| **[AmbiHue Sync](https://github.com/Paul-Alexis22/ambihue-sync)** *(this repo)* | Extends Philips Ambilight TVs to Philips Hue lights in real time (~25 fps DTLS) with a 2.5D web UI | 100% local LAN |
+| **[QuickTouch](https://github.com/Paul-Alexis22/philips-button-mapper)** | Remaps the Philips 9-dots remote key (`0 ms` launch + non-pausing Liquid Glass Mini-dock) | 100% offline |
 
 ## Roadmap
 

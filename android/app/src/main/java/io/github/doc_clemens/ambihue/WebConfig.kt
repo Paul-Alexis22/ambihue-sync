@@ -120,6 +120,7 @@ class WebConfig(
                             runCatching {
                                 c.soTimeout = 1000
                                 replyJson(c, 429, JSONObject().put("error", "too many connections"), extraHeaders = "Retry-After: 5\r\n")
+                                c.shutdownOutput()
                             }
                             runCatching { c.close() }
                             continue
@@ -138,6 +139,7 @@ class WebConfig(
                             runCatching {
                                 c.soTimeout = 1000
                                 replyJson(c, 503, JSONObject().put("error", "busy"))
+                                c.shutdownOutput()
                             }
                             runCatching { c.close() }
                         }

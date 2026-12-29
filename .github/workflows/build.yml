@@ -61,7 +61,9 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD || secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS || 'ambihue' }}
           REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && vars.REQUIRE_RELEASE_SIGNING == 'true' && 'true' || 'false' }}
-        run: gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
+        run: |
+          bash -n ../build.sh
+          gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
       - name: Rename
         run: cp app/build/outputs/apk/release/app-release.apk ../AmbiHueSync.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

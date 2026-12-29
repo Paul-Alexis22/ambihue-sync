@@ -5,16 +5,16 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $AndroidDir = Join-Path $RepoRoot 'android'
 
-# 1. Locate JDK 17+ (Temurin 21 installed on host)
+# 1. Locate JDK 17+ (Temurin 21 / 17 installed on host)
 $JdkCandidates = @(
     'C:\Program Files\Eclipse Adoptium\jdk-21.0.5.11-hotspot'
-) + (Get-ChildItem 'C:\Program Files\Eclipse Adoptium' -Directory -ErrorAction SilentlyContinue |
+) + (Get-ChildItem 'C:\Program Files\Eclipse Adoptium', 'C:\Program Files\Java', 'C:\Program Files\Microsoft' -Directory -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^jdk-(17|21)' } |
     ForEach-Object { $_.FullName })
 
 $JdkHome = $JdkCandidates | Where-Object { Test-Path (Join-Path $_ 'bin\java.exe') } | Select-Object -First 1
 if (-not $JdkHome) {
-    throw 'Aucun JDK 17 ou 21 trouve dans C:\Program Files\Eclipse Adoptium.'
+    throw 'Aucun JDK 17 ou 21 trouve (Eclipse Adoptium / Java / Microsoft).'
 }
 $env:JAVA_HOME = $JdkHome
 $env:PATH = "$JdkHome\bin;$env:PATH"
@@ -92,12 +92,12 @@ if (-not (Test-Path $GradleBin)) {
     Write-Host "[4/5] Gradle 8.9 deja present."
 }
 
-# 4. Run clean release build
-Write-Host "[5/5] Compilation de l'APK release signe (assembleRelease)..."
+# 4. Run unit/integration tests, lint, and R8 release build
+Write-Host "[5/5] Tests unitaires, lintRelease et compilation de l'APK release signe (assembleRelease)..."
 Push-Location $AndroidDir
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& $GradleBin --no-daemon "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8 $WinTrustOpts" assembleRelease
+& $GradleBin --no-daemon "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8 $WinTrustOpts" testReleaseUnitTest lintRelease assembleRelease
 $gradleExit = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 Pop-Location
