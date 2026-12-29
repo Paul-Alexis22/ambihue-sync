@@ -14,8 +14,66 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Cooperative sleep/wake primitive for the sync worker thread.
+ * Supports both timed waits and zero-CPU passive standby without ever setting
+ * Thread.isInterrupted(), so in-flight HTTP / OkHttp / DTLS I/O calls are never
+ * aborted with "thread interrupted".
+ */
+internal class SyncWakeup {
+    private val lock = Object()
+    private var signaled = false
+
+    fun signal() {
+        synchronized(lock) {
+            signaled = true
+            lock.notifyAll()
+        }
+    }
+
+    /** Sleeps up to [ms] ms unless [signal] was called (before or during the wait). Returns false if woken early or interrupted. */
+    fun await(ms: Long): Boolean {
+        if (ms <= 0L) return true
+        val deadline = System.nanoTime() + ms * 1_000_000L
+        synchronized(lock) {
+            if (signaled) {
+                signaled = false
+                return false
+            }
+            while (!signaled) {
+                val remNs = deadline - System.nanoTime()
+                if (remNs <= 0L) return true
+                val remMs = (remNs / 1_000_000L).coerceAtLeast(1L)
+                try {
+                    lock.wait(remMs)
+                } catch (_: InterruptedException) {
+                    return false
+                }
+            }
+            signaled = false
+            return false
+        }
+    }
+
+    /** Blocks passively (zero CPU) while [shouldWait] remains true and no wakeup has been signaled. */
+    fun awaitWhile(shouldWait: () -> Boolean) {
+        synchronized(lock) {
+            while (!signaled && shouldWait()) {
+                try {
+                    lock.wait()
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            signaled = false
+        }
+    }
+}
 
 /**
  * Background service: watches the TV and streams Ambilight colours to Hue
@@ -27,12 +85,12 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     private lateinit var prefs: Prefs
     private val running = AtomicBoolean(false)
     private val screenOn = AtomicBoolean(true)
+    private val wakeup = SyncWakeup()
     private var worker: Thread? = null
     private var web: WebConfig? = null
     private val mapperDirty = AtomicBoolean(false)
     private val sessionDirty = AtomicBoolean(false)
     private val prefsDirty = AtomicBoolean(true)
-    private val idleLock = Object()
     private val wakeAction: () -> Unit = { wakeLoop() }
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -43,8 +101,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     }
 
     private fun wakeLoop() {
-        synchronized(idleLock) { idleLock.notifyAll() }
-        worker?.interrupt()
+        wakeup.signal()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -69,8 +126,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
 
     override fun onDestroy() {
         running.set(false)
-        wakeLoop()
+        wakeup.signal()
         val w = worker
+        w?.interrupt()
         runCatching { w?.join(1500) }
         if (workerRef === w) workerRef = null
         if (wakeRef === wakeAction) wakeRef = null
@@ -114,14 +172,10 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     }
 
     // ------------------------------------------------------------------ main loop
-    private fun sleep(ms: Long) = try { Thread.sleep(ms); true } catch (_: InterruptedException) { false }
+    private fun sleep(ms: Long) = wakeup.await(ms)
 
     private fun waitWhileIdle() {
-        synchronized(idleLock) {
-            if (running.get() && (!prefs.ready || prefs.mode == "off" || !screenOn.get())) {
-                runCatching { idleLock.wait() }
-            }
-        }
+        wakeup.awaitWhile { running.get() && (!prefs.ready || prefs.mode == "off" || !screenOn.get()) }
         Thread.interrupted()
     }
 
@@ -130,6 +184,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         var cachedTvKey: String? = null
         var errorBackoffMs = ERROR_BACKOFF_MIN_MS
         while (running.get()) {
+            // Never let a stale thread interrupt flag poison Android's OkHttp / DTLS I/O stack.
+            Thread.interrupted()
             try {
                 if (!prefs.ready || prefs.mode == "off" || !screenOn.get()) {
                     cachedTv = null
@@ -164,6 +220,14 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             } catch (e: Exception) {
                 cachedTv = null
                 cachedTvKey = null
+                if (!running.get()) break
+                if (isThreadInterruptFailure(e)) {
+                    Thread.interrupted()
+                    Log.i(TAG, "sync startup interrupted while restarting, retrying cleanly")
+                    errorBackoffMs = ERROR_BACKOFF_MIN_MS
+                    sleep(250)
+                    continue
+                }
                 Log.w(TAG, "sync error: ${e.javaClass.simpleName}")
                 val msg = e.message ?: e.javaClass.simpleName
                 status.set(Status.ERROR); lastError.set(msg)
@@ -257,10 +321,13 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     }
 
     private fun streamSession(tv: JointSpace) {
+        sessionDirty.set(false)
         val bridgeIp = prefs.bridgeIp?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue bridge IP missing")
         val areaId = prefs.areaId?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("entertainment area not configured")
         val hue = Hue(bridgeIp, prefs.appKey, certPin = prefs.hueCertPin, onCertPin = { prefs.hueCertPin = it })
-        val area = hue.areas().firstOrNull { it.id == areaId } ?: throw IllegalStateException("entertainment area not found")
+        val area = hue.area(areaId, close = false)
+            ?: hue.areas().firstOrNull { it.id == areaId }
+            ?: throw IllegalStateException("entertainment area not found")
         val catalog = hue.loadCatalog()
         val out = Output(hue, area, catalog)
         val names = out.names
@@ -279,8 +346,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         }
         var (mapper, pm) = mappers()
         mapperDirty.set(false)
-        sessionDirty.set(false)
         prefsDirty.set(true)
+        if (!running.get() || sessionDirty.get() || prefs.areaId != area.id || prefs.mode == "off" || !screenOn.get()) return
         val smoother = Smoother()
         val pointSmoother = Smoother()
         out.start()
@@ -312,6 +379,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     }
                     LiveVisualizer.LayoutChange.TOPOLOGY_CHANGED -> {
                         sessionDirty.set(true)
+                        wakeup.signal()
                     }
                     LiveVisualizer.LayoutChange.NONE -> Unit
                 }
@@ -419,10 +487,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     pendingChannelsRef.getAndSet(null)?.let { currentChannels = it }
                     val m = mappers(); mapper = m.first; pm = m.second
                 }
-                Thread.interrupted() // clear interrupts from pref changes
                 val cols = latest.get()
                 if (cols == null) {
-                    try { Thread.sleep(20) } catch (_: InterruptedException) {}
+                    wakeup.await(20)
                     continue
                 }
                 if (nightConfig.enabled && t0Ns - lastMinuteCheckNs >= 1_000_000_000L) {
@@ -493,7 +560,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 }
                 val frameNs = 1_000_000_000L / targetFps
                 val waitMs = (frameNs - (System.nanoTime() - t0Ns)) / 1_000_000L
-                if (waitMs > 0) try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
+                if (waitMs > 0) wakeup.await(waitMs)
             }
         } finally {
             active.set(false)
@@ -534,8 +601,21 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
 
         @Volatile private var workerRef: Thread? = null
         @Volatile private var wakeRef: (() -> Unit)? = null
-        /** Wake the main loop now instead of after its current pause. */
-        fun poke() { wakeRef?.invoke() ?: workerRef?.interrupt() }
+
+        /** Wake the main loop now instead of after its current pause (never interrupts active I/O). */
+        fun poke() { wakeRef?.invoke() }
+
+        /** True when [t] (or a cause) represents a thread interrupt rather than a socket timeout or real I/O fault. */
+        internal fun isThreadInterruptFailure(t: Throwable): Boolean {
+            var cur: Throwable? = t
+            val seen = HashSet<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                if (cur is InterruptedException) return true
+                if (cur is InterruptedIOException && cur !is SocketTimeoutException) return true
+                cur = cur.cause
+            }
+            return false
+        }
 
         fun start(ctx: Context) {
             val i = Intent(ctx, SyncService::class.java)

@@ -519,4 +519,132 @@ class HueIntegrationTest {
             runCatching { server.close() }
         }
     }
+
+    @Test
+    fun hueCatalogHandlesEightBulbsWithVerbatimTrailingSpaces() {
+        val bulbNames = listOf(
+            "Mur TV amp Gauche",
+            "Mur TV MG",
+            "Mur TV MD",
+            "Mur TV amp droite ",
+            "Mur canapé Amp Gauche",
+            "Mur canapé MG",
+            "Mur canapé MD",
+            "Mur canapé Amp Droite",
+        )
+        val entArr = JSONArray()
+        val devArr = JSONArray()
+        val lightArr = JSONArray()
+        val channels = JSONArray()
+        bulbNames.forEachIndexed { i, name ->
+            entArr.put(JSONObject().put("id", "e$i").put("owner", JSONObject().put("rid", "d$i")))
+            devArr.put(JSONObject().put("id", "d$i").put("metadata", JSONObject().put("name", name)))
+            lightArr.put(
+                JSONObject()
+                    .put("id", "l$i")
+                    .put("owner", JSONObject().put("rid", "d$i"))
+                    .put("on", JSONObject().put("on", true))
+                    .put("dimming", JSONObject().put("brightness", 80.0))
+            )
+            channels.put(
+                JSONObject()
+                    .put("channel_id", i)
+                    .put("members", JSONArray().put(JSONObject().put("service", JSONObject().put("rid", "e$i"))))
+            )
+        }
+        val entData = JSONObject().put("data", entArr).toString()
+        val devData = JSONObject().put("data", devArr).toString()
+        val lightData = JSONObject().put("data", lightArr).toString()
+
+        val (server, recorded) = startMockBridge { _, path ->
+            when {
+                path.endsWith("/entertainment") -> entData
+                path.endsWith("/device") -> devData
+                path.endsWith("/light") -> lightData
+                path.endsWith("/scene") -> """{"data":[]}"""
+                else -> """{"data":[]}"""
+            }
+        }
+        try {
+            val hue = Hue("127.0.0.1", "k", port = server.localPort, scheme = "http")
+            val area = Hue.Area("area-8", "Coin télé", channels)
+            val catalog = hue.loadCatalog()
+            val names = hue.channelNames(area, catalog)
+            val snap = hue.snapshot(area, catalog)
+
+            assertEquals(8, names.size)
+            assertEquals("Mur TV amp droite ", names[3])
+            assertEquals("Mur canapé MG", names[5])
+            assertEquals(8, snap.lights.size)
+            assertEquals(4, recorded.size)
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun dtlsClientConfiguresFiniteHandshakeTimeoutAndGcmOnly() {
+        val client = HueStream.createDtlsClient("test-app-key", ByteArray(16) { 0x42 })
+        assertEquals(HueStream.DTLS_HANDSHAKE_TIMEOUT_MS, client.handshakeTimeoutMillis)
+        assertTrue("handshake timeout must be strictly positive (0 = infinite in BouncyCastle)", client.handshakeTimeoutMillis > 0)
+        assertEquals(HueStream.DTLS_HANDSHAKE_RESEND_MS, client.handshakeResendTimeMillis)
+        val suites = (client.javaClass.getDeclaredMethod("getSupportedCipherSuites").apply { isAccessible = true }.invoke(client) as IntArray).toSet()
+        assertTrue(org.bouncycastle.tls.CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256 in suites)
+        assertFalse(org.bouncycastle.tls.CipherSuite.TLS_PSK_WITH_AES_128_CBC_SHA256 in suites)
+    }
+
+    @Test
+    fun syncWakeupWakesTimedAndPassiveWaitersWithoutInterruptFlag() {
+        val wakeup = SyncWakeup()
+
+        // 1. Pre-signal is not lost and returns immediately
+        wakeup.signal()
+        val t0 = System.nanoTime()
+        assertFalse(wakeup.await(5000))
+        assertTrue((System.nanoTime() - t0) < 500_000_000L)
+        assertFalse(Thread.currentThread().isInterrupted)
+
+        // 2. Signaling a timed waiter wakes it promptly WITHOUT setting Thread.isInterrupted
+        var awaitResult = true
+        var wasInterrupted = true
+        val t1 = thread {
+            awaitResult = wakeup.await(5000)
+            wasInterrupted = Thread.currentThread().isInterrupted
+        }
+        Thread.sleep(60)
+        val tWake = System.nanoTime()
+        wakeup.signal()
+        t1.join(1500)
+        assertFalse(t1.isAlive)
+        assertFalse(awaitResult)
+        assertFalse("SyncWakeup must never set Thread.isInterrupted", wasInterrupted)
+        assertTrue((System.nanoTime() - tWake) < 500_000_000L)
+
+        // 3. Signaling a passive standby waiter (awaitWhile) wakes it cleanly without interrupt flag
+        val idleFlag = java.util.concurrent.atomic.AtomicBoolean(true)
+        var idleInterrupted = true
+        val t2 = thread {
+            wakeup.awaitWhile { idleFlag.get() }
+            idleInterrupted = Thread.currentThread().isInterrupted
+        }
+        Thread.sleep(60)
+        idleFlag.set(false)
+        wakeup.signal()
+        t2.join(1500)
+        assertFalse(t2.isAlive)
+        assertFalse("SyncWakeup.awaitWhile must never set Thread.isInterrupted", idleInterrupted)
+
+        // 4. Normal timeout returns true
+        assertTrue(wakeup.await(30))
+    }
+
+    @Test
+    fun isThreadInterruptFailureDistinguishesInterruptsFromSocketTimeout() {
+        assertTrue(SyncService.isThreadInterruptFailure(InterruptedException("sleep interrupted")))
+        assertTrue(SyncService.isThreadInterruptFailure(java.io.InterruptedIOException("thread interrupted")))
+        assertTrue(SyncService.isThreadInterruptFailure(RuntimeException(java.io.InterruptedIOException("thread interrupted"))))
+        assertFalse(SyncService.isThreadInterruptFailure(java.net.SocketTimeoutException("Read timed out")))
+        assertFalse(SyncService.isThreadInterruptFailure(java.io.IOException("Connection refused")))
+    }
 }
+

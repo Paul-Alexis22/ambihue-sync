@@ -672,14 +672,27 @@ const LIVE_CAM_ISO = liveMakeCam(LIVE_CAM_ISO_POS, [-0.04, 0.34, -0.18], 278, 17
 const LIVE_CAM_3Q_POS = [3.55, -0.18, 1.12];
 const LIVE_CAM_3Q = liveMakeCam(LIVE_CAM_3Q_POS, [-0.22, 0.04, -0.22], 254, 180, 100);
 
-// Hybrid wall-fixture anchors (snaps matched fixture bulbs cleanly onto their physical 4-spot sockets,
+// Hybrid wall-fixture anchors (snaps matched 4-spot fixture bulbs cleanly onto their physical sockets,
 // and automatically detaches to 100% live 3D Hue coordinates whenever moved or on any other Hue setup!)
 const LIVE_FIXTURE_ANCHORS = {
-  "Mur TV amp Gauche":     { x: 0.06,  y: 0.96,  z: 0.68, wall: "tv",   zone: c => c.y > 0.40 && c.x < 0.45 },
-  "Mur TV amp droite ":    { x: 0.56,  y: 0.96,  z: 0.68, wall: "tv",   zone: c => c.y > 0.40 && c.x > 0.05 },
-  "Mur gauche Amp Gauche": { x: -0.02, y: -0.96, z: 0.68, wall: "rear", zone: c => c.y < 0.25 },
-  "Mur G Amp Droite":      { x: 0.50,  y: -0.96, z: 0.68, wall: "rear", zone: c => c.y < 0.25 },
+  // TV wall 4-spot fixture (left → right: outer-left, inner-left MG, inner-right MD, outer-right)
+  "Mur TV amp Gauche":     { x: 0.06,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-0",   zone: c => c.y > 0.35 && c.x < 0.55 },
+  "Mur TV MG":             { x: 0.23,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-1",   zone: c => c.y > 0.35 && c.x > -0.45 && c.x < 0.70 },
+  "Mur TV MD":             { x: 0.39,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-2",   zone: c => c.y > 0.35 && c.x > -0.25 && c.x < 0.90 },
+  "Mur TV amp droite":     { x: 0.56,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-3",   zone: c => c.y > 0.35 && c.x > -0.10 },
+  "Mur TV amp droite ":    { x: 0.56,  y: 0.96,  z: 0.68, wall: "tv",   slot: "tv-3",   zone: c => c.y > 0.35 && c.x > -0.10 },
+  // Rear wall 4-spot fixture behind sofa (left → right: outer-left, inner-left MG, inner-right MD, outer-right)
+  "Mur canapé Amp Gauche": { x: -0.02, y: -0.96, z: 0.68, wall: "rear", slot: "rear-0", zone: c => c.y < 0.25 },
+  "Mur canapé MG":         { x: 0.15,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-1", zone: c => c.y < 0.25 },
+  "Mur canapé MD":         { x: 0.33,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-2", zone: c => c.y < 0.25 },
+  "Mur canapé Amp Droite": { x: 0.50,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-3", zone: c => c.y < 0.25 },
+  // Legacy rear fixture bulb names kept for backward compatibility
+  "Mur gauche Amp Gauche": { x: -0.02, y: -0.96, z: 0.68, wall: "rear", slot: "rear-0", zone: c => c.y < 0.25 },
+  "Mur G Amp Droite":      { x: 0.50,  y: -0.96, z: 0.68, wall: "rear", slot: "rear-3", zone: c => c.y < 0.25 },
 };
+function liveMatchFixtureAnchor(name) {
+  return LIVE_FIXTURE_ANCHORS[name] || LIVE_FIXTURE_ANCHORS[name.trim()] || null;
+}
 
 const LIVE_KIDNEY_UV = [
   [-0.92, 0.42], [-0.50, 0.94], [0.14, 0.80], [0.72, 0.74], [1.02, 0.22],
@@ -964,7 +977,7 @@ function buildLiveStaticView(viewName) {
     room.push(liveLine(proj, [-0.985, 0.38, -0.21], [-0.985, -0.78, -0.21], { stroke: "rgba(255,255,255,0.36)", "stroke-width": "1.5" }));
 
     // Physical 4-spot black/oak fixtures (TV wall + rear wall behind right half of sofa)
-    const drawFixture = (yWall, yOff, xs) => {
+    const drawFixture = (wallId, yWall, yOff, xs) => {
       const mid = (xs[0] + xs[xs.length - 1]) / 2, zF = 0.68;
       const can = proj(mid, yWall, zF + 0.01);
       furn.push(svgEl("circle", { cx: can.x.toFixed(1), cy: can.y.toFixed(1), r: (3.4 * can.scale).toFixed(1), fill: "#121620", stroke: "rgba(255,255,255,0.28)", "stroke-width": "0.7" }));
@@ -974,12 +987,12 @@ function buildLiveStaticView(viewName) {
         const sp = proj(sx, yWall + yOff, zF);
         furn.push(svgEl("rect", { x: (sp.x - 2.1).toFixed(1), y: (sp.y - 2.8).toFixed(1), width: "4.2", height: "5.2", rx: "1.2", fill: "#c69f72", stroke: "#181c26", "stroke-width": "0.6" }));
         if (si === 1 || si === 2) {
-          furn.push(svgEl("circle", { cx: sp.x.toFixed(1), cy: (sp.y - 3.6).toFixed(1), r: "2.2", fill: "#9ea8bd", opacity: "0.72", stroke: "rgba(255,255,255,0.32)", "stroke-width": "0.5" }));
+          furn.push(svgEl("circle", { id: `lv-dec-${wallId}-${si}`, cx: sp.x.toFixed(1), cy: (sp.y - 3.6).toFixed(1), r: "2.2", fill: "#9ea8bd", opacity: "0.72", stroke: "rgba(255,255,255,0.32)", "stroke-width": "0.5" }));
         }
       });
     };
-    drawFixture(0.965, -0.02, [0.06, 0.23, 0.39, 0.56]);
-    if (isThreeQ) drawFixture(-0.965, 0.02, [-0.02, 0.15, 0.33, 0.50]);
+    drawFixture("tv", 0.965, -0.02, [0.06, 0.23, 0.39, 0.56]);
+    if (isThreeQ) drawFixture("rear", -0.965, 0.02, [-0.02, 0.15, 0.33, 0.50]);
 
     const drawTvUnit = () => {
       const out = [];
@@ -1111,7 +1124,7 @@ function buildLiveStaticView(viewName) {
     [0.06, 0.23, 0.39, 0.56].forEach((sx, si) => {
       const x = px(sx);
       furn.push(svgEl("rect", { x: (x - 2.4).toFixed(1), y: (fy - 3.2).toFixed(1), width: "4.8", height: "6.2", rx: "1.4", fill: "#c69f72" }));
-      if (si === 1 || si === 2) furn.push(svgEl("circle", { cx: x.toFixed(1), cy: (fy - 4.4).toFixed(1), r: "2.6", fill: "#9ea8bd", opacity: "0.72" }));
+      if (si === 1 || si === 2) furn.push(svgEl("circle", { id: `lv-dec-tv-${si}`, cx: x.toFixed(1), cy: (fy - 4.4).toFixed(1), r: "2.6", fill: "#9ea8bd", opacity: "0.72" }));
     });
 
     const cabX = 90, cabY = 154, cabW = 172, cabH = 30, tvX = 108, tvY = 74, tvW = 136, tvH = 76;
@@ -1240,15 +1253,19 @@ function renderLiveVisualizer(resp) {
   const groups = [];
   liveChannelNames = [];
   let hasRearAnchored = false;
+  const occupiedSlots = new Set();
   channels.forEach(ch => {
     if (!ch || typeof ch !== "object") return;
     const name = String(ch.name ?? "");
     const xRaw = Number.isFinite(Number(ch.x)) ? Number(ch.x) : 0;
     const yRaw = Number.isFinite(Number(ch.y)) ? Number(ch.y) : 1;
     const zRaw = Number.isFinite(Number(ch.z)) ? Number(ch.z) : 0;
-    const anchor = LIVE_FIXTURE_ANCHORS[name];
+    const anchor = liveMatchFixtureAnchor(name);
     const isAnchored = !!(anchor && anchor.zone({ x: xRaw, y: yRaw, z: zRaw }));
-    if (isAnchored && anchor.wall === "rear") hasRearAnchored = true;
+    if (isAnchored) {
+      if (anchor.wall === "rear") hasRearAnchored = true;
+      if (anchor.slot) occupiedSlots.add(anchor.slot);
+    }
     const pt = {
       id: ch.id,
       x: isAnchored ? anchor.x : xRaw,
@@ -1331,6 +1348,10 @@ function renderLiveVisualizer(resp) {
   if (standbyEl) standbyEl.style.display = isActive ? "none" : "";
   const rearBarEl = svg.querySelector("#lv-rear-bar");
   if (rearBarEl) rearBarEl.style.display = hasRearAnchored ? "" : "none";
+  ["tv-1", "tv-2", "rear-1", "rear-2"].forEach(slot => {
+    const dec = svg.querySelector(`#lv-dec-${slot}`);
+    if (dec) dec.style.display = occupiedSlots.has(slot) ? "none" : "";
+  });
 
   // Layer 2b: rebuild ONLY lightweight dynamic washes + lamps (~15-35 SVG nodes!)
   const washNodes = [];
@@ -1402,7 +1423,7 @@ function renderLiveVisualizer(resp) {
       } else {
         const pt = g.pts[0], p = pt.p, fp = pt.fp;
         const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
-        const orbR = (pt.anchored ? 5.6 : 7.0) * p.scale;
+        const orbR = (pt.anchored ? (isThreeQ ? 3.8 : 5.2) : 7.0) * p.scale;
         if (isActive && !g.muted) {
           if (!isThreeQ && pt.wall === "rear" && pt.anchored) {
             washNodes.push(svgEl("ellipse", { cx: p.x.toFixed(1), cy: 202, rx: 34, ry: 18, fill: liveCol, opacity: "0.30", filter: "url(#live-blur-lamp)" }));
@@ -1422,12 +1443,12 @@ function renderLiveVisualizer(resp) {
         }
         const rearRing = (!isThreeQ && pt.wall === "rear" && pt.anchored);
         lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
-          g.isId && svgEl("circle", { class: "ring", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 9, fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (12.5 * p.scale).toFixed(1), fill: liveCol, opacity: "0.62", filter: "url(#live-blur-orb)" }),
-          rearRing && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR + 3.0).toFixed(1), fill: "none", stroke: "rgba(255,255,255,0.40)", "stroke-width": "0.95", "stroke-dasharray": "2.5 2" }),
+          g.isId && svgEl("circle", { class: "ring", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR + 3.4).toFixed(1), fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
+          isActive && !g.muted && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR * 2.1).toFixed(1), fill: liveCol, opacity: "0.62", filter: "url(#live-blur-orb)" }),
+          rearRing && svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (orbR + 2.8).toFixed(1), fill: "none", stroke: "rgba(255,255,255,0.40)", "stroke-width": "0.95", "stroke-dasharray": "2.5 2" }),
           svgEl("circle", { class: "orb-core", cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: orbR.toFixed(1), fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: (p.x - 1.2).toFixed(1), cy: (p.y - 1.2).toFixed(1), r: (orbR * 0.36).toFixed(1), fill: "#ffffff", opacity: "0.72" }),
-          g.muted && svgEl("line", { x1: (p.x - 4.2).toFixed(1), y1: (p.y + 4.2).toFixed(1), x2: (p.x + 4.2).toFixed(1), y2: (p.y - 4.2).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
+          isActive && !g.muted && svgEl("circle", { cx: (p.x - 1.0).toFixed(1), cy: (p.y - 1.0).toFixed(1), r: (orbR * 0.36).toFixed(1), fill: "#ffffff", opacity: "0.72" }),
+          g.muted && svgEl("line", { x1: (p.x - orbR * 0.72).toFixed(1), y1: (p.y + orbR * 0.72).toFixed(1), x2: (p.x + orbR * 0.72).toFixed(1), y2: (p.y - orbR * 0.72).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
           svgEl("title", null, label),
         ));
       }
@@ -1454,15 +1475,16 @@ function renderLiveVisualizer(resp) {
         const pt = g.pts[0], isRear = pt.wall === "rear" && pt.anchored;
         const cx = px(pt.x), cy = isRear ? 200 : py(pt.z);
         const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
+        const orbR = pt.anchored ? 5.5 : 6.2;
         const isDepth = pt.y < 0.55;
         if (isDepth && !isRear) hasDepthLight = true;
         if (isActive && !g.muted) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 24, fill: liveCol, opacity: "0.32", filter: "url(#live-blur-lamp)" }));
         lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
-          g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: 9, fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: "12.5", fill: liveCol, opacity: "0.58", filter: "url(#live-blur-orb)" }),
-          isDepth && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: "9.5", fill: "none", stroke: "rgba(255,255,255,0.44)", "stroke-width": "1", "stroke-dasharray": "2.5 2" }),
-          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: "6.2", fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
-          g.muted && svgEl("line", { x1: (cx - 4.2).toFixed(1), y1: (cy + 4.2).toFixed(1), x2: (cx + 4.2).toFixed(1), y2: (cy - 4.2).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
+          g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR + 3.0).toFixed(1), fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
+          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR * 2.0).toFixed(1), fill: liveCol, opacity: "0.58", filter: "url(#live-blur-orb)" }),
+          isDepth && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR + 3.1).toFixed(1), fill: "none", stroke: "rgba(255,255,255,0.44)", "stroke-width": "1", "stroke-dasharray": "2.5 2" }),
+          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: orbR.toFixed(1), fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.82)", "stroke-width": g.isId ? "2" : "1.1" }),
+          g.muted && svgEl("line", { x1: (cx - 4.0).toFixed(1), y1: (cy + 4.0).toFixed(1), x2: (cx + 4.0).toFixed(1), y2: (cy - 4.0).toFixed(1), stroke: "rgba(255,255,255,0.88)", "stroke-width": "1.35", "stroke-linecap": "round" }),
           svgEl("title", null, label),
         ));
       }
@@ -1486,12 +1508,13 @@ function renderLiveVisualizer(resp) {
       } else {
         const pt = g.pts[0], cx = px(pt.x), cy = py(pt.y);
         const liveCol = rgbCss(pt.rgb), fillCol = (!isActive || g.muted) ? "#677087" : liveCol;
+        const orbR = pt.anchored ? 5.6 : 6.4;
         if (isActive && !g.muted) washNodes.push(svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 26, fill: liveCol, opacity: "0.34", filter: "url(#live-blur-lamp)" }));
         lampNodes.push(svgEl("g", { class: "live-ch", "data-live-idx": g.gIdx, role: "button", tabindex: "0", "aria-label": aria },
-          g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: 9, fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
-          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 13, fill: liveCol, opacity: "0.6", filter: "url(#live-blur-orb)" }),
-          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: "6.4", fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.78)", "stroke-width": g.isId ? "2" : "1.1" }),
-          g.muted && svgEl("line", { x1: (cx - 4.2).toFixed(1), y1: (cy + 4.2).toFixed(1), x2: (cx + 4.2).toFixed(1), y2: (cy - 4.2).toFixed(1), stroke: "rgba(255,255,255,0.86)", "stroke-width": "1.35", "stroke-linecap": "round" }),
+          g.isId && svgEl("circle", { class: "ring", cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR + 3.0).toFixed(1), fill: "none", stroke: "#fff", "stroke-width": "2.1" }),
+          isActive && !g.muted && svgEl("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: (orbR * 2.0).toFixed(1), fill: liveCol, opacity: "0.6", filter: "url(#live-blur-orb)" }),
+          svgEl("circle", { class: "orb-core", cx: cx.toFixed(1), cy: cy.toFixed(1), r: orbR.toFixed(1), fill: fillCol, stroke: g.isId ? "#ffffff" : "rgba(255,255,255,0.78)", "stroke-width": g.isId ? "2" : "1.1" }),
+          g.muted && svgEl("line", { x1: (cx - 4.0).toFixed(1), y1: (cy + 4.0).toFixed(1), x2: (cx + 4.0).toFixed(1), y2: (cy - 4.0).toFixed(1), stroke: "rgba(255,255,255,0.86)", "stroke-width": "1.35", "stroke-linecap": "round" }),
           svgEl("title", null, label),
         ));
       }

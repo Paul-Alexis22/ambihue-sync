@@ -403,14 +403,7 @@ class HueStream(
     fun start() {
         val appKey = hue.appKey?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue app key missing")
         val psk = decodeClientKey(clientKeyHex)
-        val crypto = BcTlsCrypto(Net.secureRandom)
-        val client = object : PSKTlsClient(crypto, BasicTlsPSKIdentity(appKey, psk)) {
-            override fun getSupportedVersions(): Array<ProtocolVersion> = ProtocolVersion.DTLSv12.only()
-            override fun getSupportedCipherSuites(): IntArray = intArrayOf(
-                CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256,
-                CipherSuite.TLS_PSK_WITH_AES_256_GCM_SHA384,
-            )
-        }
+        val client = createDtlsClient(appKey, psk)
         snapshot = runCatching { hue.snapshot(area, catalog) }.getOrNull()
         val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"), close = true)
         if (r.code !in 200..299) throw IllegalStateException("start streaming failed (HTTP ${r.code})")
@@ -419,26 +412,27 @@ class HueStream(
             // the bridge opens its DTLS port a moment after "start" – retry the handshake a few times
             var last: Exception? = null
             val targetHost = Net.normalizeIpLiteral(hue.ip) ?: hue.ip.trim().substringBefore('%').removeSurrounding("[", "]")
-            for (attempt in 0 until 4) {
+            for (attempt in 0 until 3) {
                 val s = DatagramSocket()
                 try {
                     s.connect(InetAddress.getByName(targetHost), 2100)
-                    s.soTimeout = 5000
+                    s.soTimeout = DTLS_HANDSHAKE_TIMEOUT_MS
                     dtls = DTLSClientProtocol().connect(client, UDPTransport(s, 1400))
                     socket = s
                     return
                 } catch (e: Exception) {
                     runCatching { s.close() }
                     last = e
-                    Thread.sleep(500L * (attempt + 1))
+                    if (attempt < 2) Thread.sleep(400L * (attempt + 1))
                 }
             }
             throw last ?: IllegalStateException("DTLS handshake failed")
         } catch (t: Throwable) {
-            if (t is InterruptedException) Thread.currentThread().interrupt()
+            val wasInterrupted = t is InterruptedException || Thread.interrupted()
             runCatching { hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true) }
             snapshot?.let { runCatching { hue.restore(it) } }
             snapshot = null
+            if (wasInterrupted) Thread.currentThread().interrupt()
             throw t
         }
     }
@@ -454,13 +448,34 @@ class HueStream(
         runCatching { dtls?.close() }
         runCatching { socket?.close() }
         dtls = null; socket = null
-        runCatching { hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true) }
-        snapshot?.let { runCatching { hue.restore(it) } }
-        snapshot = null
+        val wasInterrupted = Thread.interrupted()
+        try {
+            runCatching { hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "stop"), close = true) }
+            snapshot?.let { runCatching { hue.restore(it) } }
+            snapshot = null
+        } finally {
+            if (wasInterrupted) Thread.currentThread().interrupt()
+        }
     }
 
     companion object {
         private val MAGIC = "HueStream".toByteArray(Charsets.US_ASCII)
+        /** Explicit finite handshake timeout so BouncyCastle never waits forever (default is 0 = infinite). */
+        internal const val DTLS_HANDSHAKE_TIMEOUT_MS = 5_000
+        internal const val DTLS_HANDSHAKE_RESEND_MS = 500
+
+        internal fun createDtlsClient(appKey: String, psk: ByteArray): PSKTlsClient {
+            val crypto = BcTlsCrypto(Net.secureRandom)
+            return object : PSKTlsClient(crypto, BasicTlsPSKIdentity(appKey, psk)) {
+                override fun getSupportedVersions(): Array<ProtocolVersion> = ProtocolVersion.DTLSv12.only()
+                override fun getSupportedCipherSuites(): IntArray = intArrayOf(
+                    CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256,
+                    CipherSuite.TLS_PSK_WITH_AES_256_GCM_SHA384,
+                )
+                override fun getHandshakeTimeoutMillis(): Int = DTLS_HANDSHAKE_TIMEOUT_MS
+                override fun getHandshakeResendTimeMillis(): Int = DTLS_HANDSHAKE_RESEND_MS
+            }
+        }
 
         internal fun decodeClientKey(hexRaw: String): ByteArray {
             val clean = hexRaw.trim()
