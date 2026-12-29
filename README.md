@@ -72,6 +72,12 @@ Pour ajuster les réglages plus tard, ouvrez l'application sur la TV et scannez 
 
 ## Historique des versions
 
+### `v0.8.1`
+- **Correction du blocage `thread interrupted` au démarrage (`SyncService.kt`)** : remplacement des `worker.interrupt()` lors des changements de réglages, changements d'espace ou réveils écran par un réveil coopératif (`SyncWakeup`) qui conserve la veille TV zéro CPU (`awaitWhile`) tout en ne coupant plus jamais les appels réseau OkHttp/DTLS en cours, avec reprise propre si un redémarrage survient pendant l'initialisation.
+- **Correction du gel infini lors de la connexion DTLS Hue (`Hue.kt`)** : configuration explicite d'un délai maximal de 5 s (`getHandshakeTimeoutMillis = 5000`, renvoi 500 ms) sur le client DTLS BouncyCastle (qui attendait indéfiniment par défaut avec `0`), conservation stricte des suites AEAD `GCM`, et nettoyage/restauration du pont Hue protégés contre les interruptions.
+- **Salon 2.5D adapté aux 8 ampoules des 2 appliques (`index.html`)** : ancrage des 8 spots (4 sur le mur TV : `Mur TV amp Gauche`, `Mur TV MG`, `Mur TV MD`, `Mur TV amp droite` ; 4 sur le mur canapé : `Mur canapé Amp Gauche`, `Mur canapé MG`, `Mur canapé MD`, `Mur canapé Amp Droite`, avec compatibilité anciens noms et espaces finaux), masquage automatique des ampoules grises décoratives dès qu'une ampoule Hue occupe la douille intérieure, et rayons ajustés pour 4 spots côte à côte dans les 4 vues (*Pièce 2.5D*, *Angle 3/4*, *Face*, *Dessus*).
+- **Tests renforcés** : ajout de tests unitaires et d'intégration pour les 8 ampoules avec `Hue.Catalog`, le timeout DTLS fini `GCM`, `SyncWakeup` (temporisé + veille passive) et la classification des erreurs d'interruption (94/94 tests verts + E2E Playwright Trusted Types 8 ampoules).
+
 ### `v0.8.0`
 - **Veille TV zéro CPU & reprise instantanée** : lorsque la TV est en veille ou que la synchronisation est en pause, le service passe désormais en attente passive (0 réveil/heure au lieu de 43 200 réveils/jour) et reprend instantanément dès le réveil ou un changement de réglage.
 - **Démarrage 3× plus rapide & pont Hue préservé** : regroupement des requêtes CLIP v2 au lancement d'une session (`Hue.Catalog`, de 17 requêtes HTTPS redondantes à 6), réutilisation de la session TLS/Digest avec la TV en attente d'Ambilight (-50 % de requêtes) et cache MD5/HA2 dans `JointSpace`.
