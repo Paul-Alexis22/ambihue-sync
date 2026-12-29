@@ -1,0 +1,27 @@
+name: TV Compatibility Report
+description: Confirm whether AmbiHue Sync works on your Philips TV model
+labels: ["compatibility"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Philips TV model
+      placeholder: "e.g. 65OLED809/12"
+    validations:
+      required: true
+  - type: dropdown
+    id: status
+    attributes:
+      label: Result
+      options:
+        - Works out of the box (processed layer)
+        - Works via measured layer fallback
+        - Partial / issues (explain below)
+        - Does not pair / JointSpace unreachable
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Ambilight sides (3-sided / 4-sided), Gradient strip, firmware version, read-only pairing scope, etc.

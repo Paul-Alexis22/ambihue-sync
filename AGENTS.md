@@ -8,7 +8,7 @@ Concise onboarding guide for AI coding assistants starting from a blank conversa
 - **Repository:** `Paul-Alexis22/ambihue-sync` (fork of `doc-clemens/ambihue-sync`). Active branch: `feature/adaptation`. Package: `io.github.doc_clemens.ambihue`.
 - **Release history:** `v0.1.0` (FR localization, prototype tuning, HTTPS safety), `v0.2.0` (presets, JSON export/import, per-light controls, OLED black floor, night mode, test suite), `v0.3.0` (diagnostics console, interactive response curve, preserve hue, Pause/Resume, PWA, QR token rotation), `v0.4.0` (security hardening, stability & hot-loop performance), `v0.5.0` (TV D-pad controls, `POST /api/toggle` + shortcut generator, `GET /api/live`, `POST /api/lights/identify`), `v0.5.1` (3D Hue `(x, y, z)` coords + top-down view), `v0.5.2` (**Salon 2.5D** visualizer, watched-only automatic live Hue layout refresh, `channel_id`-ordered multi-segment strips, French changelog & `AGENTS.md`), `v0.6.0` (4-tab bottom navigation bar, Ambilight Cinema theme with live dual-tone `.ambi-aura` backdrop, watched-only tab polling), `v0.7.0` (faithful 4-view Salon 2.5D with 2-layer static/dynamic SVG caching, hybrid fixture anchoring, and delegated identify handlers), `v0.7.1` (zero-`.innerHTML` DOM/SVG security hardening across the entire embedded web UI, CSP `require-trusted-types-for 'script'`, and static anti-XSS tests), `v0.7.2` (full security audit remediation: TOFU TLS SHA-256 cert pinning, Android Keystore AES-256-GCM secret encryption, anti-DNS-Rebinding `Host`/`Origin`/source-IP guards, header-only `X-Token` & `#t=` QR fragment, Slowloris deadline + per-IP cap + LRU rate-limiter, stricter SSRF/preset/light bounds, R8 minification & log stripping, BouncyCastle 1.87/ZXing 3.6.0/org.json 20261213 updates, and SHA-pinned least-privilege CI), `v0.8.0` (Android TV performance, memory & stability hardening: lazy Keystore + in-memory secret cache, passive `wait()`/`notifyAll()` sleep in idle/standby, `Hue.Catalog` startup batching 17→6 HTTPS calls, `JointSpace` session reuse + MD5/HA2 cache, reusable `Mapper`/`Smoother` hot-loop buffers, 3 Hz Gradient throttling + quantized pre-check, exponential error backoff, `WebConfig` `allowCoreThreadTimeOut`/`reuseAddress`/`ETag`+`304`/`gzip`, and off-main-thread IP/QR rendering in `MainActivity`), and `v0.8.1` (cooperative `SyncWakeup` fixing `"thread interrupted"` startup crashes while keeping zero-CPU passive standby, finite 5 s BouncyCastle DTLS handshake timeout + interrupt-safe bridge cleanup, and 8-bulb Salon 2.5D fixture anchoring with auto-hiding decorative inner bulbs).
 - **Owner preferences & rules:**
-  - Respond in clear, concise **French** (limit technical jargon when explaining user-facing features). UI is bilingual FR/EN (auto-detected). `README.md` is in French.
+  - Respond in clear, concise **French** (limit technical jargon when explaining user-facing features). UI is bilingual FR/EN (auto-detected). `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, and `SECURITY.md` are in **English** for the GitHub audience.
   - **No Apple ecosystem:** the owner does not use Apple products. Do not propose or mention iOS, Siri, HomeKit, macOS, or `brew`. Automation/shortcuts target **Android**, **Home Assistant**, and `curl`; install docs cover Windows/Linux ADB.
   - **Never commit, push, or create tags** unless explicitly asked by the user.
 
@@ -16,7 +16,12 @@ Concise onboarding guide for AI coding assistants starting from a blank conversa
 
 ```text
 .github/workflows/build.yml                 # CI: SHA-pinned actions, contents: read, release job, test/lint/assemble
-README.md                                   # French docs & release-by-release changelog
+.github/ISSUE_TEMPLATE/                     # Structured bug report & Philips TV compatibility templates
+.github/PULL_REQUEST_TEMPLATE.md            # PR verification checklist
+README.md                                   # English project landing page, Quick Start, automation examples & Mermaid diagram
+CHANGELOG.md                                # Release-by-release history (v0.1.0 .. latest)
+CONTRIBUTING.md                             # Local build commands & critical invariants for contributors
+SECURITY.md                                 # Private vulnerability reporting policy
 AGENTS.md                                   # This file
 build-apk.ps1                               # Optional Windows local build script (with SHA-256 verification)
 prototype/                                  # Legacy Python reference (ambihue.py, hue.py, philips_tv.py)
