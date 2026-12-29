@@ -77,10 +77,18 @@ class JointSpace(
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             return Resp(code, text)
+        } catch (e: java.net.ConnectException) {
+            runCatching { c.disconnect() }
+            if (isLoopbackHost(host)) throw LocalTvConnectException(e)
+            throw e
         } catch (e: Exception) {
             runCatching { c.disconnect() }
             throw e
         }
+    }
+
+    class LocalTvConnectException(cause: java.net.ConnectException) : java.net.ConnectException(cause.message) {
+        init { initCause(cause) }
     }
 
     private fun hostForUrl() = if (host.contains(':')) "[$host]" else host
@@ -250,5 +258,10 @@ class JointSpace(
         private val styleNodesByHost = ConcurrentHashMap<String, Pair<Long, Long>>()
         @Volatile private var lastDebug: String? = null
         const val SECRET = "ZmVay1EQVFOaZhwQ4Kv81ypLAZNczV9sG4KkseXWn1NEk6cXmPKO/MCa9sryslvLCFMnNe4Z4CPXzToowvhHvA=="
+
+        internal fun isLoopbackHost(host: String?): Boolean {
+            val h = host?.trim()?.removeSurrounding("[", "]")?.lowercase(Locale.US) ?: return false
+            return h == "127.0.0.1" || h == "::1" || h == "localhost"
+        }
     }
 }

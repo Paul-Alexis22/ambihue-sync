@@ -646,5 +646,29 @@ class HueIntegrationTest {
         assertFalse(SyncService.isThreadInterruptFailure(java.net.SocketTimeoutException("Read timed out")))
         assertFalse(SyncService.isThreadInterruptFailure(java.io.IOException("Connection refused")))
     }
+
+    @Test
+    fun localTvConnectRefusedMatchesOnlyLoopbackJointSpaceErrors() {
+        val rawConnect = java.net.ConnectException("failed to connect to /192.168.1.187 (port 443)")
+        assertFalse(SyncService.isLocalTvConnectRefused(rawConnect))
+        val localConnect = JointSpace.LocalTvConnectException(java.net.ConnectException("failed to connect to /127.0.0.1 (port 1926)"))
+        assertTrue(SyncService.isLocalTvConnectRefused(localConnect))
+        assertTrue(SyncService.isLocalTvConnectRefused(RuntimeException(localConnect)))
+        assertTrue(JointSpace.isLoopbackHost("127.0.0.1"))
+        assertTrue(JointSpace.isLoopbackHost("::1"))
+        assertTrue(JointSpace.isLoopbackHost("[::1]"))
+        assertTrue(JointSpace.isLoopbackHost("localhost"))
+        assertFalse(JointSpace.isLoopbackHost("192.168.1.25"))
+
+        // Real closed loopback port throws LocalTvConnectException (which is still a ConnectException)
+        val closedPort = ServerSocket(0).use { it.localPort }
+        var caught: Throwable? = null
+        try {
+            JointSpace("127.0.0.1", port = closedPort, scheme = "http").get("ambilight/topology")
+        } catch (e: java.net.ConnectException) {
+            caught = e
+        }
+        assertTrue("expected LocalTvConnectException on refused loopback port, got: $caught", caught != null && SyncService.isLocalTvConnectRefused(caught))
+    }
 }
 

@@ -183,6 +183,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         var cachedTv: JointSpace? = null
         var cachedTvKey: String? = null
         var errorBackoffMs = ERROR_BACKOFF_MIN_MS
+        var localTvRefusedSinceNs = 0L
         while (running.get()) {
             // Never let a stale thread interrupt flag poison Android's OkHttp / DTLS I/O stack.
             Thread.interrupted()
@@ -191,6 +192,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     cachedTv = null
                     cachedTvKey = null
                     errorBackoffMs = ERROR_BACKOFF_MIN_MS
+                    localTvRefusedSinceNs = 0L
+                    lastError.set("")
                     status.set(Status.IDLE)
                     waitWhileIdle()
                     continue
@@ -211,12 +214,15 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 }
                 if (prefs.mode == "ambilight" && !ambilightOn(tv)) {
                     errorBackoffMs = ERROR_BACKOFF_MIN_MS
+                    localTvRefusedSinceNs = 0L
+                    lastError.set("")
                     status.set(Status.WAITING)
                     sleep(1500)
                     continue
                 }
                 errorBackoffMs = ERROR_BACKOFF_MIN_MS
                 streamSession(tv)
+                localTvRefusedSinceNs = 0L
             } catch (e: Exception) {
                 cachedTv = null
                 cachedTvKey = null
@@ -228,6 +234,28 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     sleep(250)
                     continue
                 }
+                if (isLocalTvConnectRefused(e)) {
+                    val nowNs = System.nanoTime()
+                    if (localTvRefusedSinceNs == 0L) {
+                        localTvRefusedSinceNs = nowNs
+                        Log.w(TAG, "local TV JointSpace API not listening yet, waiting for restart")
+                    }
+                    val elapsedMs = (nowNs - localTvRefusedSinceNs) / 1_000_000L
+                    if (elapsedMs < LOCAL_TV_CONNECT_GRACE_MS) {
+                        status.set(Status.WAITING)
+                        lastError.set("")
+                        errorBackoffMs = ERROR_BACKOFF_MIN_MS
+                        sleep(LOCAL_TV_RETRY_MS)
+                        continue
+                    }
+                    val msg = e.message ?: e.javaClass.simpleName
+                    status.set(Status.ERROR); lastError.set(msg)
+                    diagnostics.recordReconnect(msg)
+                    errorBackoffMs = ERROR_BACKOFF_MIN_MS
+                    sleep(LOCAL_TV_LATE_RETRY_MS)
+                    continue
+                }
+                localTvRefusedSinceNs = 0L
                 Log.w(TAG, "sync error: ${e.javaClass.simpleName}")
                 val msg = e.message ?: e.javaClass.simpleName
                 status.set(Status.ERROR); lastError.set(msg)
@@ -324,6 +352,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         sessionDirty.set(false)
         val bridgeIp = prefs.bridgeIp?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue bridge IP missing")
         val areaId = prefs.areaId?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("entertainment area not configured")
+        // Verify local TV API before querying the Hue bridge so a restarting xtvService fails fast without hitting Hue.
+        val topo = tv.topology() ?: throw IllegalStateException("TV not reachable")
+        hasBottom = topo.optInt("bottom") > 0
         val hue = Hue(bridgeIp, prefs.appKey, certPin = prefs.hueCertPin, onCertPin = { prefs.hueCertPin = it })
         val area = hue.area(areaId, close = false)
             ?: hue.areas().firstOrNull { it.id == areaId }
@@ -335,8 +366,6 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         var currentChannels = area.channels
         val channelPositionsRef = AtomicReference(LiveVisualizer.extractChannelPositions(area.channels))
         val pendingChannelsRef = AtomicReference<org.json.JSONArray?>(null)
-        val topo = tv.topology() ?: throw IllegalStateException("TV not reachable")
-        hasBottom = topo.optInt("bottom") > 0
         val strips = runCatching { Strips.candidates(hue, area, catalog) }.getOrDefault(emptyList())
         fun mappers(): Pair<Mapper, Pair<Mapper, Map<Int, Pair<String, Int>>>> {
             val lights = Strips.effective(prefs.lights, strips)
@@ -594,6 +623,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         const val REST_INTERVAL_MS = 330L
         private const val ERROR_BACKOFF_MIN_MS = 2_000L
         private const val ERROR_BACKOFF_MAX_MS = 30_000L
+        private const val LOCAL_TV_CONNECT_GRACE_MS = 60_000L
+        private const val LOCAL_TV_RETRY_MS = 2_000L
+        private const val LOCAL_TV_LATE_RETRY_MS = 5_000L
         private const val MAX_CONSECUTIVE_READ_ERRORS = 10
         val knownLights = AtomicReference<List<String>>(emptyList())
         val diagnostics = SyncDiagnostics()
@@ -604,6 +636,17 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
 
         /** Wake the main loop now instead of after its current pause (never interrupts active I/O). */
         fun poke() { wakeRef?.invoke() }
+
+        /** True when [t] is a loopback JointSpace ConnectException (e.g. Philips org.droidtv.xtv restarting). */
+        internal fun isLocalTvConnectRefused(t: Throwable): Boolean {
+            var cur: Throwable? = t
+            val seen = HashSet<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                if (cur is JointSpace.LocalTvConnectException) return true
+                cur = cur.cause
+            }
+            return false
+        }
 
         /** True when [t] (or a cause) represents a thread interrupt rather than a socket timeout or real I/O fault. */
         internal fun isThreadInterruptFailure(t: Throwable): Boolean {
