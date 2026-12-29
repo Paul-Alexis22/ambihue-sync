@@ -82,6 +82,19 @@ class Hue(
 
     data class Area(val id: String, val name: String, val channels: JSONArray)
 
+    /** Pre-fetched CLIP v2 resources reused across startup queries to avoid hammering the Hue bridge. */
+    class Catalog(
+        val entertainments: JSONArray,
+        val devices: JSONArray,
+        val lights: JSONArray,
+    )
+
+    fun loadCatalog(): Catalog = Catalog(
+        entertainments = get("entertainment"),
+        devices = get("device"),
+        lights = get("light"),
+    )
+
     fun areas(): List<Area> {
         val a = get("entertainment_configuration")
         val out = ArrayList<Area>()
@@ -108,8 +121,8 @@ class Hue(
     }
 
     /** channel_id -> light (device) name */
-    fun channelNames(area: Area): Map<Int, String> {
-        val ents = get("entertainment").let { a ->
+    fun channelNames(area: Area, catalog: Catalog? = null): Map<Int, String> {
+        val ents = (catalog?.entertainments ?: get("entertainment")).let { a ->
             buildMap {
                 for (i in 0 until a.length()) {
                     val e = a.optJSONObject(i) ?: continue
@@ -118,7 +131,7 @@ class Hue(
                 }
             }
         }
-        val devs = get("device").let { a ->
+        val devs = (catalog?.devices ?: get("device")).let { a ->
             buildMap {
                 for (i in 0 until a.length()) {
                     val d = a.optJSONObject(i) ?: continue
@@ -144,9 +157,9 @@ class Hue(
     }
 
     /** Gradient lights in an area (light name -> CLIP light id) that accept 5 colour points via REST. */
-    fun gradientLights(area: Area): Map<String, String> {
-        val ids = lightIds(area)
-        val devs = get("device").let { a ->
+    fun gradientLights(area: Area, catalog: Catalog? = null): Map<String, String> {
+        val ids = lightIds(area, catalog)
+        val devs = (catalog?.devices ?: get("device")).let { a ->
             buildMap {
                 for (i in 0 until a.length()) {
                     val d = a.optJSONObject(i) ?: continue
@@ -156,7 +169,7 @@ class Hue(
                 }
             }
         }
-        val lights = get("light")
+        val lights = catalog?.lights ?: get("light")
         val out = HashMap<String, String>()
         for (i in 0 until lights.length()) {
             val l = lights.optJSONObject(i) ?: continue
@@ -171,9 +184,9 @@ class Hue(
     }
 
     /** light (device) name -> (model id, product name) for the lights of an area */
-    fun lightProducts(area: Area): Map<String, Pair<String, String>> {
-        val names = channelNames(area).values.toSet()
-        val devs = get("device")
+    fun lightProducts(area: Area, catalog: Catalog? = null): Map<String, Pair<String, String>> {
+        val names = channelNames(area, catalog).values.toSet()
+        val devs = catalog?.devices ?: get("device")
         val out = HashMap<String, Pair<String, String>>()
         for (i in 0 until devs.length()) {
             val d = devs.optJSONObject(i) ?: continue
@@ -188,9 +201,10 @@ class Hue(
     /** Sends a CLIP v2 identify blink to the light matching [lightName] verbatim inside [area]. */
     fun identifyLight(area: Area, lightName: String): Boolean {
         if (lightName.isBlank()) return false
-        val ids = lightIds(area)
+        val cat = loadCatalog()
+        val ids = lightIds(area, cat)
         if (ids.isEmpty()) return false
-        val devs = get("device")
+        val devs = cat.devices
         val matchingOwners = HashSet<String>()
         for (i in 0 until devs.length()) {
             val d = devs.optJSONObject(i) ?: continue
@@ -199,7 +213,7 @@ class Hue(
             if (name == lightName) matchingOwners.add(id)
         }
         if (matchingOwners.isEmpty()) return false
-        val lights = get("light")
+        val lights = cat.lights
         val targetLightIds = ArrayList<String>()
         for (i in 0 until lights.length()) {
             val l = lights.optJSONObject(i) ?: continue
@@ -222,8 +236,8 @@ class Hue(
     class Snapshot(val scenes: List<String>, val lights: Map<String, JSONObject>)
 
     /** Light ids (CLIP v2 "light" resources) that belong to the channels of an area. */
-    fun lightIds(area: Area): Set<String> {
-        val ents = get("entertainment").let { a ->
+    fun lightIds(area: Area, catalog: Catalog? = null): Set<String> {
+        val ents = (catalog?.entertainments ?: get("entertainment")).let { a ->
             buildMap {
                 for (i in 0 until a.length()) {
                     val e = a.optJSONObject(i) ?: continue
@@ -232,7 +246,7 @@ class Hue(
                 }
             }
         }
-        val lights = get("light")
+        val lights = catalog?.lights ?: get("light")
         val byOwner = buildMap {
             for (i in 0 until lights.length()) {
                 val l = lights.optJSONObject(i) ?: continue
@@ -255,8 +269,8 @@ class Hue(
     }
 
     /** Remember active scenes touching these lights and each light's own state. */
-    fun snapshot(area: Area): Snapshot {
-        val ids = lightIds(area)
+    fun snapshot(area: Area, catalog: Catalog? = null): Snapshot {
+        val ids = lightIds(area, catalog)
         val scenes = get("scene")
         val active = ArrayList<String>()
         for (i in 0 until scenes.length()) {
@@ -270,7 +284,7 @@ class Hue(
             if (touches) active.add(sid)
         }
         val states = HashMap<String, JSONObject>()
-        val lights = get("light")
+        val lights = catalog?.lights ?: get("light")
         for (i in 0 until lights.length()) {
             val l = lights.optJSONObject(i) ?: continue
             val lid = l.optString("id").takeIf { it.isNotEmpty() } ?: continue
@@ -372,7 +386,12 @@ class Hue(
 }
 
 /** Hue Entertainment streaming: DTLS 1.2 PSK (BouncyCastle) + HueStream v2 packets on UDP 2100. */
-class HueStream(private val hue: Hue, private val area: Hue.Area, private val clientKeyHex: String) {
+class HueStream(
+    private val hue: Hue,
+    private val area: Hue.Area,
+    private val clientKeyHex: String,
+    private val catalog: Hue.Catalog? = null,
+) {
     private val areaId = area.id
     private val areaIdBytes = areaId.toByteArray(Charsets.US_ASCII)
     private var sendBuf = ByteArray(0)
@@ -392,7 +411,7 @@ class HueStream(private val hue: Hue, private val area: Hue.Area, private val cl
                 CipherSuite.TLS_PSK_WITH_AES_256_GCM_SHA384,
             )
         }
-        snapshot = runCatching { hue.snapshot(area) }.getOrNull()
+        snapshot = runCatching { hue.snapshot(area, catalog) }.getOrNull()
         val r = hue.put("entertainment_configuration/$areaId", JSONObject().put("action", "start"), close = true)
         if (r.code !in 200..299) throw IllegalStateException("start streaming failed (HTTP ${r.code})")
         try {

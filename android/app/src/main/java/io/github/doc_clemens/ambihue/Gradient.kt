@@ -11,40 +11,84 @@ import kotlin.math.pow
  * Slower (~5 updates/s) but finer; the bridge fades between updates.
  */
 class GradientDriver(private val hue: Hue, val lightId: String, val points: Int = 5) {
-    private var last: String? = null
+    private var hasLast = false
+    private var lastEnabled = false
+    private var lastDurationMs = -1
+    private var lastBriTenths = -1
+    private var lastCount = 0
+    private var lastQx = IntArray(points)
+    private var lastQy = IntArray(points)
+    private var curQx = IntArray(points)
+    private var curQy = IntArray(points)
 
     /** colours: r,g,b 0..1 per point, left to right */
     /** @return true if a request was sent (unchanged colours are skipped) */
     fun send(colours: List<FloatArray>, durationMs: Int = 200, enabled: Boolean = true): Boolean {
-        val body = if (!enabled) {
-            JSONObject().put("on", JSONObject().put("on", false))
-        } else {
-            if (colours.isEmpty()) return false
-            var bri = 0f
-            val pts = JSONArray()
-            for (c in colours) {
-                val r = sanitizeChannel(c, 0)
-                val g = sanitizeChannel(c, 1)
-                val b = sanitizeChannel(c, 2)
-                val peak = max(r, max(g, b))
-                if (peak > bri) bri = peak
-                val (x, y) = xy(r, g, b)
-                val qx = Math.round(x * 10000.0) / 10000.0
-                val qy = Math.round(y * 10000.0) / 10000.0
-                pts.put(JSONObject().put("color", JSONObject().put("xy", JSONObject().put("x", qx).put("y", qy))))
+        if (!enabled) {
+            if (hasLast && !lastEnabled) return false
+            val body = JSONObject().put("on", JSONObject().put("on", false))
+            val r = hue.put("light/$lightId", body)
+            if (r.code in 200..299) {
+                hasLast = true
+                lastEnabled = false
+                return true
             }
-            val qBri = Math.round((bri * 100f).coerceIn(1f, 100f) * 10.0) / 10.0
-            JSONObject()
-                .put("on", JSONObject().put("on", true))
-                .put("dimming", JSONObject().put("brightness", qBri))
-                .put("gradient", JSONObject().put("points", pts).put("mode", "interpolated_palette"))
-                .put("dynamics", JSONObject().put("duration", durationMs))
+            return false
         }
-        val s = body.toString()
-        if (s == last) return false
+        val count = colours.size
+        if (count == 0) return false
+        if (curQx.size < count) {
+            curQx = IntArray(count)
+            curQy = IntArray(count)
+            lastQx = IntArray(count)
+            lastQy = IntArray(count)
+        }
+        var bri = 0f
+        for (i in 0 until count) {
+            val c = colours[i]
+            val r = sanitizeChannel(c, 0)
+            val g = sanitizeChannel(c, 1)
+            val b = sanitizeChannel(c, 2)
+            val peak = max(r, max(g, b))
+            if (peak > bri) bri = peak
+            val (x, y) = xy(r, g, b)
+            curQx[i] = Math.round(x * 10000.0).toInt()
+            curQy[i] = Math.round(y * 10000.0).toInt()
+        }
+        val briTenths = Math.round((bri * 100f).coerceIn(1f, 100f) * 10.0).toInt()
+        if (hasLast && lastEnabled && lastDurationMs == durationMs && lastBriTenths == briTenths && lastCount == count) {
+            var same = true
+            for (i in 0 until count) {
+                if (curQx[i] != lastQx[i] || curQy[i] != lastQy[i]) {
+                    same = false
+                    break
+                }
+            }
+            if (same) return false
+        }
+        val pts = JSONArray()
+        for (i in 0 until count) {
+            pts.put(
+                JSONObject().put(
+                    "color",
+                    JSONObject().put("xy", JSONObject().put("x", curQx[i] / 10000.0).put("y", curQy[i] / 10000.0))
+                )
+            )
+        }
+        val body = JSONObject()
+            .put("on", JSONObject().put("on", true))
+            .put("dimming", JSONObject().put("brightness", briTenths / 10.0))
+            .put("gradient", JSONObject().put("points", pts).put("mode", "interpolated_palette"))
+            .put("dynamics", JSONObject().put("duration", durationMs))
         val r = hue.put("light/$lightId", body)
         if (r.code in 200..299) {
-            last = s
+            hasLast = true
+            lastEnabled = true
+            lastDurationMs = durationMs
+            lastBriTenths = briTenths
+            lastCount = count
+            curQx.copyInto(lastQx, 0, 0, count)
+            curQy.copyInto(lastQy, 0, 0, count)
             return true
         }
         return false

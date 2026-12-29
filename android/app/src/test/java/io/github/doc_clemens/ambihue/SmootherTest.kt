@@ -349,4 +349,35 @@ class SmootherTest {
         assertEquals(snap1[2], after1[2], eps)
         assertTrue("second step should move blue > 0", out2.getValue(0)[2] > 0.5f)
     }
+
+    @Test
+    fun reuseOutputReusesBuffersAndMatchesFreshAllocationOutput() {
+        val topo = org.json.JSONObject().put("left", 3).put("top", 4).put("right", 3).put("bottom", 0)
+        val channels = org.json.JSONArray()
+            .put(org.json.JSONObject().put("channel_id", 0).put("position", org.json.JSONObject().put("x", -0.8).put("z", -0.8)))
+            .put(org.json.JSONObject().put("channel_id", 1).put("position", org.json.JSONObject().put("x", 0.8).put("z", 0.6)))
+        val mapper = Mapper(topo, channels, mapOf(0 to "L", 1 to "R"), org.json.JSONObject(), tvWidthCm = 122)
+        val cols = mapOf(
+            ("left" to 0) to floatArrayOf(1f, 0.2f, 0.1f),
+            ("left" to 1) to floatArrayOf(0.8f, 0.3f, 0.1f),
+            ("top" to 0) to floatArrayOf(0.2f, 0.8f, 0.4f),
+            ("top" to 3) to floatArrayOf(0.1f, 0.4f, 0.9f),
+            ("right" to 0) to floatArrayOf(0.1f, 0.2f, 1f),
+            ("right" to 1) to floatArrayOf(0.2f, 0.3f, 0.9f),
+        )
+        val fresh = mapper.map(cols, reuseOutput = false)
+        val r1 = mapper.map(cols, reuseOutput = true)
+        val r2 = mapper.map(cols, reuseOutput = true)
+        assertTrue("Mapper reuseOutput should return same map instance", r1 === r2)
+        assertTrue("Mapper reuseOutput should reuse FloatArray instance", r1.getValue(0) === r2.getValue(0))
+        for (id in fresh.keys) {
+            for (c in 0..2) assertEquals(fresh.getValue(id)[c], r2.getValue(id)[c], eps)
+        }
+
+        val s = Smoother { 1_000_000L }
+        val sr1 = s.step(r2, tauMs = 0, brightness = 1.2f, saturation = 1.1f, reuseOutput = true)
+        val sr2 = s.step(r2, tauMs = 0, brightness = 1.2f, saturation = 1.1f, reuseOutput = true)
+        assertTrue("Smoother reuseOutput should return same map instance", sr1 === sr2)
+        assertTrue("Smoother reuseOutput should reuse FloatArray instance", sr1.getValue(0) === sr2.getValue(0))
+    }
 }

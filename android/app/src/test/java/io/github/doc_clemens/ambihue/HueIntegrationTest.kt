@@ -479,4 +479,44 @@ class HueIntegrationTest {
             runCatching { server.close() }
         }
     }
+
+    @Test
+    fun hueCatalogBatchesStartupQueriesWithoutRedundantRestCalls() {
+        val (server, recorded) = startMockBridge { _, path ->
+            when (path) {
+                "/clip/v2/resource/entertainment" -> """{"data":[{"id":"ent-1","owner":{"rid":"dev-1"}}]}"""
+                "/clip/v2/resource/device" -> """{"data":[{"id":"dev-1","metadata":{"name":"Strip TV"},"product_data":{"model_id":"LCX004","product_name":"Hue Play Gradient"}}]}"""
+                "/clip/v2/resource/light" -> """{"data":[{"id":"light-1","owner":{"rid":"dev-1"},"on":{"on":true},"gradient":{"points_capable":5}}]}"""
+                "/clip/v2/resource/scene" -> """{"data":[]}"""
+                else -> "{}"
+            }
+        }
+        try {
+            val hue = Hue("127.0.0.1", "k", port = server.localPort, scheme = "http")
+            val area = Hue.Area(
+                id = "area-1",
+                name = "Salon",
+                channels = JSONArray()
+                    .put(JSONObject().put("channel_id", 0).put("members", JSONArray().put(JSONObject().put("service", JSONObject().put("rid", "ent-1")))))
+                    .put(JSONObject().put("channel_id", 1).put("members", JSONArray().put(JSONObject().put("service", JSONObject().put("rid", "ent-1"))))),
+            )
+            val catalog = hue.loadCatalog()
+            assertEquals(mapOf(0 to "Strip TV", 1 to "Strip TV"), hue.channelNames(area, catalog))
+            assertEquals(mapOf("Strip TV" to "light-1"), hue.gradientLights(area, catalog))
+            assertEquals(mapOf("Strip TV" to ("LCX004" to "Hue Play Gradient")), hue.lightProducts(area, catalog))
+            assertEquals(1, Strips.candidates(hue, area, catalog).size)
+            val snap = hue.snapshot(area, catalog)
+            assertTrue(snap.lights.containsKey("light-1"))
+
+            // Exactly 4 GETs total (entertainment, device, light, scene) instead of 14
+            val getPaths = recorded.filter { it.method == "GET" }.map { it.path }
+            assertEquals(4, getPaths.size)
+            assertEquals(1, getPaths.count { it.endsWith("/entertainment") })
+            assertEquals(1, getPaths.count { it.endsWith("/device") })
+            assertEquals(1, getPaths.count { it.endsWith("/light") })
+            assertEquals(1, getPaths.count { it.endsWith("/scene") })
+        } finally {
+            runCatching { server.close() }
+        }
+    }
 }

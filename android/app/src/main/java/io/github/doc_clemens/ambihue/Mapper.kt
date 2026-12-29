@@ -25,10 +25,17 @@ class Mapper(
     flipRight: Boolean = false,
     flipBottom: Boolean = false,
 ) {
+    private class WeightedZone(val weight: Float, val zone: Zone, val vbottomIdx: Int)
+
     private val zones = HashMap<Zone, FloatArray>()
-    private val mapping = HashMap<Int, List<Pair<Float, Zone>>>()
+    private val mapping = HashMap<Int, Array<WeightedZone>>()
     private val tops = ArrayList<Pair<Float, Zone>>()
-    private val vbottoms = ArrayList<Pair<Zone, Float>>()
+    private val vbottomU = FloatArray(15)
+    private val vbottomBuf = Array(15) { FloatArray(3) }
+    private val lowLeftBuf = FloatArray(3)
+    private val lowRightBuf = FloatArray(3)
+    private val topTmpBuf = FloatArray(3)
+    private val reusableOut: HashMap<Int, FloatArray>
     private val hasBottom: Boolean
 
     init {
@@ -50,7 +57,7 @@ class Mapper(
                 val u = -1f + (2 * i + 1f) / 15
                 val k = "vbottom" to i
                 zones[k] = floatArrayOf(u, -1f)
-                vbottoms.add(k to u)
+                vbottomU[i] = u
             }
         }
         for ((k, p) in zones) if (k.first == "top") tops.add(p[0] to k)
@@ -104,13 +111,26 @@ class Mapper(
                 val sum = w.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0 } ?: 1f
                 for ((k, x) in w) acc[k] = (acc[k] ?: 0f) + s[2] * x / sum / ss.size
             }
-            mapping[id] = acc.filter { it.value > 0.01f }.map { it.value to it.key }
+            val list = ArrayList<WeightedZone>()
+            for ((k, weight) in acc) {
+                if (weight > 0.01f) {
+                    list.add(WeightedZone(weight, k, if (k.first == "vbottom") k.second else -1))
+                }
+            }
+            mapping[id] = list.toTypedArray()
         }
+        reusableOut = HashMap(mapping.size)
+        for (id in mapping.keys) reusableOut[id] = FloatArray(3)
     }
 
     val channelIds: Set<Int> get() = mapping.keys
 
     companion object {
+        private val LEFT_0: Zone = "left" to 0
+        private val LEFT_1: Zone = "left" to 1
+        private val RIGHT_0: Zone = "right" to 0
+        private val RIGHT_1: Zone = "right" to 1
+
         /**
          * Physical extent of a light strip in screen units (TV picture = -1..1), from the light's settings:
          * leftCm/rightCm = distance from the TV centre to the strip's left/right end (asymmetric strips),
@@ -140,7 +160,7 @@ class Mapper(
         }
     }
 
-    private fun topAt(cols: Map<Zone, FloatArray>, u: Float): FloatArray? {
+    private fun topAtInto(cols: Map<Zone, FloatArray>, u: Float, dst: FloatArray): FloatArray? {
         if (tops.isEmpty()) return null
         if (u <= tops.first().first) return cols[tops.first().second]
         for (i in 0 until tops.size - 1) {
@@ -148,54 +168,78 @@ class Mapper(
             if (u <= u1) {
                 val c0 = cols[k0] ?: return null; val c1 = cols[k1] ?: return null
                 val t = (u - u0) / (u1 - u0)
-                return FloatArray(3) { c0[it] * (1 - t) + c1[it] * t }
+                val inv = 1f - t
+                dst[0] = c0[0] * inv + c1[0] * t
+                dst[1] = c0[1] * inv + c1[1] * t
+                dst[2] = c0[2] * inv + c1[2] * t
+                return dst
             }
         }
         return cols[tops.last().second]
     }
 
-    /**
-     * No bottom LEDs: estimate the bottom edge from all zones – each top-edge column corrected by the
-     * top-to-bottom change seen at the sides (lowest side zones weighted with the next one up a little).
-     */
-    private fun withVirtualBottom(cols: Map<Zone, FloatArray>): Map<Zone, FloatArray> {
-        if (hasBottom) return cols
-        fun low(side: String): FloatArray? {
-            val c0 = cols[side to 0] ?: return null
-            val c1 = cols[side to 1] ?: return c0
-            return FloatArray(3) { c0[it] * 0.8f + c1[it] * 0.2f }
-        }
-        val l = low("left") ?: return cols
-        val r = low("right") ?: return cols
-        val out = HashMap(cols)
-        val tl = if (tops.isEmpty()) null else cols[tops.first().second]
-        val tr = if (tops.isEmpty()) null else cols[tops.last().second]
-        for ((k, u) in vbottoms) {
-            val t = (u + 1f) / 2f
-            val side = FloatArray(3) { l[it] * (1f - t) + r[it] * t }
-            val top = topAt(cols, u)
-            out[k] = if (top == null || tl == null || tr == null) side else {
-                // Coons patch: the top-edge column above, shifted by how the colour changes from top to bottom
-                // at the two sides (lowest side zones vs. top corners), blended linearly across the picture.
-                // Every column keeps its own colour, the corners match the lowest side LEDs.
-                FloatArray(3) { (top[it] + (l[it] - tl[it]) * (1f - t) + (r[it] - tr[it]) * t).coerceIn(0f, 1f) }
-            }
-        }
-        return out
+    private fun lowSideInto(cols: Map<Zone, FloatArray>, z0: Zone, z1: Zone, dst: FloatArray): FloatArray? {
+        val c0 = cols[z0] ?: return null
+        val c1 = cols[z1] ?: return c0
+        dst[0] = c0[0] * 0.8f + c1[0] * 0.2f
+        dst[1] = c0[1] * 0.8f + c1[1] * 0.2f
+        dst[2] = c0[2] * 0.8f + c1[2] * 0.2f
+        return dst
     }
 
-    fun map(cols: Map<Zone, FloatArray>): Map<Int, FloatArray> {
-        val full = withVirtualBottom(cols)
-        val out = HashMap<Int, FloatArray>(mapping.size)
+    /**
+     * No bottom LEDs: estimate the bottom edge from all zones into pre-allocated [vbottomBuf]
+     * without copying [cols] or allocating per-frame FloatArrays.
+     */
+    private fun computeVirtualBottom(cols: Map<Zone, FloatArray>): Boolean {
+        if (hasBottom) return false
+        val l = lowSideInto(cols, LEFT_0, LEFT_1, lowLeftBuf) ?: return false
+        val r = lowSideInto(cols, RIGHT_0, RIGHT_1, lowRightBuf) ?: return false
+        val tl = if (tops.isEmpty()) null else cols[tops.first().second]
+        val tr = if (tops.isEmpty()) null else cols[tops.last().second]
+        for (i in 0 until 15) {
+            val u = vbottomU[i]
+            val t = (u + 1f) / 2f
+            val inv = 1f - t
+            val dst = vbottomBuf[i]
+            val top = if (tl != null && tr != null) topAtInto(cols, u, topTmpBuf) else null
+            if (top == null || tl == null || tr == null) {
+                dst[0] = l[0] * inv + r[0] * t
+                dst[1] = l[1] * inv + r[1] * t
+                dst[2] = l[2] * inv + r[2] * t
+            } else {
+                // Coons patch: the top-edge column above, shifted by how the colour changes from top to bottom
+                // at the two sides (lowest side zones vs. top corners), blended linearly across the picture.
+                dst[0] = (top[0] + (l[0] - tl[0]) * inv + (r[0] - tr[0]) * t).coerceIn(0f, 1f)
+                dst[1] = (top[1] + (l[1] - tl[1]) * inv + (r[1] - tr[1]) * t).coerceIn(0f, 1f)
+                dst[2] = (top[2] + (l[2] - tl[2]) * inv + (r[2] - tr[2]) * t).coerceIn(0f, 1f)
+            }
+        }
+        return true
+    }
+
+    fun map(cols: Map<Zone, FloatArray>, reuseOutput: Boolean = false): Map<Int, FloatArray> {
+        val hasVbottom = computeVirtualBottom(cols)
+        val out = if (reuseOutput) reusableOut else HashMap(mapping.size)
         for ((id, ws) in mapping) {
             var r = 0f; var g = 0f; var b = 0f
-            for ((w, k) in ws) {
-                val z = full[k] ?: continue
+            for (wz in ws) {
+                val z = if (wz.vbottomIdx >= 0) {
+                    if (hasVbottom) vbottomBuf[wz.vbottomIdx] else continue
+                } else {
+                    cols[wz.zone] ?: continue
+                }
+                val w = wz.weight
                 r += w * z[0]
                 g += w * z[1]
                 b += w * z[2]
             }
-            out[id] = floatArrayOf(r, g, b)
+            if (reuseOutput) {
+                val dst = reusableOut[id]!!
+                dst[0] = r; dst[1] = g; dst[2] = b
+            } else {
+                out[id] = floatArrayOf(r, g, b)
+            }
         }
         return out
     }
@@ -204,6 +248,7 @@ class Mapper(
 /** Exponential smoothing with faster reaction on scene cuts, plus colour tuning. */
 class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
     private val state = HashMap<Int, FloatArray>()
+    private val reusableOut = HashMap<Int, FloatArray>()
     private var last = nanoClock()
 
     fun step(
@@ -217,6 +262,7 @@ class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
         minBrightness: Float = 0f,
         minBrightnessWarm: Boolean = true,
         preserveHue: Boolean = false,
+        reuseOutput: Boolean = false,
     ): Map<Int, FloatArray> {
         val now = nanoClock()
         val dt = ((now - last) / 1e9f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
@@ -230,7 +276,12 @@ class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
         val safeMinBri = if (minBrightness.isFinite()) minBrightness.coerceIn(0f, 0.25f) else 0f
         val tG = if (minBrightnessWarm) 0.72f else 1f
         val tB = if (minBrightnessWarm) 0.42f else 1f
-        val out = HashMap<Int, FloatArray>(target.size)
+        val out = if (reuseOutput) {
+            if (reusableOut.size != target.size) reusableOut.clear()
+            reusableOut
+        } else {
+            HashMap(target.size)
+        }
         for ((id, rawT) in target) {
             val rRaw = rawT.getOrElse(0) { 0f }
             val gRaw = rawT.getOrElse(1) { 0f }
@@ -284,10 +335,18 @@ class Smoother(private val nanoClock: () -> Long = System::nanoTime) {
                     outB = (outB + add * tB).coerceIn(0f, 1f)
                 }
             }
-            out[id] = floatArrayOf(outR, outG, outB)
+            if (reuseOutput) {
+                val dst = out.getOrPut(id) { FloatArray(3) }
+                dst[0] = outR; dst[1] = outG; dst[2] = outB
+            } else {
+                out[id] = floatArrayOf(outR, outG, outB)
+            }
         }
         return out
     }
 
-    fun reset() = state.clear()
+    fun reset() {
+        state.clear()
+        reusableOut.clear()
+    }
 }

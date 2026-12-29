@@ -51,9 +51,21 @@ class WebConfig(
     private val activePerIp = LinkedHashMap<String, Int>()
     private val authFailLimiter = SlidingWindowLimiter(MAX_TRACKED_IPS, 60_000L, rateLimitClockMs)
     private val expensiveLimiter = SlidingWindowLimiter(MAX_TRACKED_IPS, 60_000L, rateLimitClockMs)
-    private val cachedHtml: Pair<ByteArray, String> by lazy {
+    private class CachedHtml(
+        val raw: ByteArray,
+        val gzip: ByteArray,
+        val etag: String,
+        val csp: String,
+    )
+
+    private val cachedHtml: CachedHtml by lazy {
         val bytes = htmlProvider()
-        bytes to computeHtmlCsp(bytes)
+        val csp = computeHtmlCsp(bytes)
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val etag = "\"${Net.toHex(digest).take(16)}\""
+        val gzOut = ByteArrayOutputStream(bytes.size / 3)
+        java.util.zip.GZIPOutputStream(gzOut).use { it.write(bytes) }
+        CachedHtml(bytes, gzOut.toByteArray(), etag, csp)
     }
     @Volatile var boundPort: Int = port
         private set
@@ -83,12 +95,15 @@ class WebConfig(
             TimeUnit.SECONDS,
             ArrayBlockingQueue(32),
             ThreadFactory { r -> Thread(r, "ambihue-http-${seq.getAndIncrement()}").apply { isDaemon = true } },
-        )
+        ).apply { allowCoreThreadTimeOut(true) }
         pool = exec
         thread(name = "ambihue-web", isDaemon = true) {
             try {
                 runCatching {
-                    val s = ServerSocket(port)
+                    val s = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(java.net.InetSocketAddress(port))
+                    }
                     server = s
                     boundPort = s.localPort
                     started.countDown()
@@ -156,8 +171,14 @@ class WebConfig(
         return rem.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
-    private fun readLine(c: Socket, ins: java.io.InputStream, deadlineNs: Long, maxBytes: Int = MAX_HEADER_LINE_BYTES): String? {
-        val b = ByteArrayOutputStream()
+    private fun readLine(
+        c: Socket,
+        ins: java.io.InputStream,
+        deadlineNs: Long,
+        b: ByteArrayOutputStream,
+        maxBytes: Int = MAX_HEADER_LINE_BYTES,
+    ): String? {
+        b.reset()
         c.soTimeout = remainingMs(deadlineNs).coerceAtMost(2_000)
         var n = 0
         while (true) {
@@ -179,8 +200,9 @@ class WebConfig(
     private fun handle(c: Socket, remoteIp: String) {
         val deadlineNs = System.nanoTime() + requestDeadlineMs.coerceAtLeast(100L) * 1_000_000L
         val ins = BufferedInputStream(c.getInputStream())
+        val lineBuf = ByteArrayOutputStream(256)
         val first = try {
-            readLine(c, ins, deadlineNs, MAX_REQUEST_LINE_BYTES)
+            readLine(c, ins, deadlineNs, lineBuf, MAX_REQUEST_LINE_BYTES)
         } catch (_: RequestTimeoutException) {
             return replyJson(c, 408, JSONObject().put("error", "timeout"))
         } ?: return
@@ -193,7 +215,7 @@ class WebConfig(
         var totalHeaderBytes = first.length
         while (true) {
             val l = try {
-                readLine(c, ins, deadlineNs, MAX_HEADER_LINE_BYTES)
+                readLine(c, ins, deadlineNs, lineBuf, MAX_HEADER_LINE_BYTES)
             } catch (_: RequestTimeoutException) {
                 return replyJson(c, 408, JSONObject().put("error", "timeout"))
             } ?: return replyJson(c, 400, JSONObject().put("error", "header too large"))
@@ -257,16 +279,39 @@ class WebConfig(
                     headOnly = method == "HEAD",
                 )
                 else -> {
-                    val (htmlBytes, htmlCsp) = cachedHtml
-                    reply(
-                        c,
-                        200,
-                        htmlBytes,
-                        "text/html; charset=utf-8",
-                        cacheControl = if (query.isNotEmpty()) "no-store" else "no-cache",
-                        csp = htmlCsp,
-                        headOnly = method == "HEAD",
-                    )
+                    val cached = cachedHtml
+                    val cacheControl = if (query.isNotEmpty()) "no-store" else "no-cache"
+                    val inm = headers["if-none-match"]
+                    if (query.isEmpty() && inm != null && (inm.trim() == cached.etag || inm.contains(cached.etag))) {
+                        reply(
+                            c,
+                            304,
+                            EMPTY_BYTES,
+                            "text/html; charset=utf-8",
+                            cacheControl = cacheControl,
+                            csp = cached.csp,
+                            extraHeaders = "ETag: ${cached.etag}\r\nVary: Accept-Encoding\r\n",
+                            headOnly = true,
+                        )
+                    } else {
+                        val acceptGzip = headers["accept-encoding"]?.contains("gzip", ignoreCase = true) == true
+                        val bodyBytes = if (acceptGzip) cached.gzip else cached.raw
+                        val extra = buildString {
+                            append("ETag: ").append(cached.etag).append("\r\n")
+                            append("Vary: Accept-Encoding\r\n")
+                            if (acceptGzip) append("Content-Encoding: gzip\r\n")
+                        }
+                        reply(
+                            c,
+                            200,
+                            bodyBytes,
+                            "text/html; charset=utf-8",
+                            cacheControl = cacheControl,
+                            csp = cached.csp,
+                            extraHeaders = extra,
+                            headOnly = method == "HEAD",
+                        )
+                    }
                 }
             }
         }
@@ -385,6 +430,7 @@ class WebConfig(
     ) {
         val status = when (code) {
             200 -> "200 OK"
+            304 -> "304 Not Modified"
             400 -> "400 Bad Request"
             403 -> "403 Forbidden"
             405 -> "405 Method Not Allowed"
@@ -407,12 +453,12 @@ class WebConfig(
             append("Cross-Origin-Opener-Policy: same-origin\r\n")
             append("Content-Security-Policy: ").append(csp).append("\r\n")
             if (extraHeaders.isNotEmpty()) append(extraHeaders)
-            append("Content-Length: ").append(body.size).append("\r\n")
+            if (code != 304) append("Content-Length: ").append(body.size).append("\r\n")
             append("Connection: close\r\n\r\n")
         }
         c.getOutputStream().apply {
             write(header.toByteArray(Charsets.UTF_8))
-            if (!headOnly) write(body)
+            if (!headOnly && code != 304) write(body)
             flush()
         }
     }
@@ -460,9 +506,11 @@ class WebConfig(
 
         "/api/areas" -> {
             val hue = hue()
+            val list = hue.areas()
+            val cat = if (list.isNotEmpty()) runCatching { hue.loadCatalog() }.getOrNull() else null
             val arr = JSONArray()
-            for (a in hue.areas()) {
-                val names = runCatching { hue.channelNames(a).values.distinct() }.getOrDefault(emptyList())
+            for (a in list) {
+                val names = runCatching { hue.channelNames(a, cat).values.distinct() }.getOrDefault(emptyList())
                 arr.put(JSONObject().put("id", a.id).put("name", a.name).put("channels", a.channels.length()).put("lights", JSONArray(names)))
             }
             JSONObject().put("ok", true).put("areas", arr)
@@ -491,12 +539,13 @@ class WebConfig(
         "/api/strips" -> {
             val hue = hue()
             val a = hue.areas().firstOrNull { it.id == prefs.areaId } ?: throw IllegalStateException("no area")
+            val cat = hue.loadCatalog()
             if (SyncService.knownLights.get().isEmpty()) {
-                runCatching { hue.channelNames(a).values.distinct() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                runCatching { hue.channelNames(a, cat).values.distinct() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                     SyncService.knownLights.set(it)
                 }
             }
-            val strips = Strips.candidates(hue, a)
+            val strips = Strips.candidates(hue, a, cat)
             JSONObject().put("ok", true).put("strips", Strips.toJson(strips, prefs.lights))
                 .put("tv", JSONObject().put("model", TvInfo.model ?: JSONObject.NULL).put("inch", TvInfo.diagonalInch ?: JSONObject.NULL)
                     .put("widthCm", prefs.tvWidthCm).put("auto", prefs.tvWidthAuto))
@@ -824,6 +873,7 @@ class WebConfig(
 
     companion object {
         const val PORT = 8099
+        private val EMPTY_BYTES = ByteArray(0)
         private const val MAX_REQUEST_LINE_BYTES = 4096
         private const val MAX_HEADER_LINE_BYTES = 4096
         private const val MAX_TOTAL_HEADER_BYTES = 16_384

@@ -72,6 +72,13 @@ Pour ajuster les réglages plus tard, ouvrez l'application sur la TV et scannez 
 
 ## Historique des versions
 
+### `v0.8.0`
+- **Veille TV zéro CPU & reprise instantanée** : lorsque la TV est en veille ou que la synchronisation est en pause, le service passe désormais en attente passive (0 réveil/heure au lieu de 43 200 réveils/jour) et reprend instantanément dès le réveil ou un changement de réglage.
+- **Démarrage 3× plus rapide & pont Hue préservé** : regroupement des requêtes CLIP v2 au lancement d'une session (`Hue.Catalog`, de 17 requêtes HTTPS redondantes à 6), réutilisation de la session TLS/Digest avec la TV en attente d'Ambilight (-50 % de requêtes) et cache MD5/HA2 dans `JointSpace`.
+- **Chiffrement Keystore sans latence** : mise en cache en mémoire des secrets déchiffrés et de la clé `AndroidKeyStore`, avec initialisation paresseuse au démarrage (zéro appel IPC TEE sur le fil d'interface).
+- **Boucle temps réel 25 Hz ultra-légère** : réutilisation des buffers mémoire dans `Mapper` et `Smoother` (zéro copie de table pour le bord virtuel bas sur TV 3 côtés), calcul des bandeaux Gradient 5 points cadencé à 3 Hz avec pré-contrôle avant construction JSON, afin d'éviter toute pause GC pendant la lecture vidéo 4K/HDR.
+- **Robustesse réseau & interface TV fluide** : backoff exponentiel borné (2 s → 30 s) en cas de coupure réseau/pont Hue, arrêt propre de la session et restauration des lampes si la TV ne répond plus, génération du QR code et détection IP déportées hors du Main Thread TV, arrêt automatique des threads HTTP inactifs (`allowCoreThreadTimeOut`) et support `ETag`/`304` + compression `gzip` (-75 % de données) sur la page web mobile.
+
 ### `v0.7.2`
 - **Épinglage TLS automatique (TOFU) & chiffrement DTLS moderne** : les certificats auto-signés du pont Hue et du téléviseur Philips sont désormais mémorisés par empreinte SHA-256 dès l'appairage (et vérifiés en temps constant à chaque connexion), empêchant tout détournement sur le réseau local. Le flux Hue Entertainment n'autorise plus que les suites AEAD modernes (`GCM`) sans repli `CBC`.
 - **Chiffrement des secrets via Android Keystore** : les identifiants TV, clés Hue (`app_key`, `client_key`) et jeton web sont désormais chiffrés localement en AES-256-GCM via `AndroidKeyStore`, avec migration transparente au premier lancement.

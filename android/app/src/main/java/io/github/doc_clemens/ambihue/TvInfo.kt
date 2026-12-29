@@ -31,9 +31,10 @@ object Strips {
     fun knownLength(model: String) = KNOWN_LENGTH[model]
 
     /** Lights the user may want to align: everything with more than one channel (gradient strips) except TV-mounted Play strips. */
-    fun candidates(hue: Hue, area: Hue.Area): List<Info> {
-        val names = hue.channelNames(area)
-        val models = hue.lightProducts(area)
+    fun candidates(hue: Hue, area: Hue.Area, catalog: Hue.Catalog? = null): List<Info> {
+        val cat = catalog ?: hue.loadCatalog()
+        val names = hue.channelNames(area, cat)
+        val models = hue.lightProducts(area, cat)
         return names.values.groupingBy { it }.eachCount().filter { it.value > 1 }.mapNotNull { (n, c) ->
             val (m, p) = models[n] ?: ("" to "")
             if (m in setOf("LCX001", "LCX002", "LCX003")) null else Info(n, m, p, c)
