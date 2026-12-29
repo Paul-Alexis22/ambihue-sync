@@ -116,15 +116,26 @@ flowchart LR
 
 ## Building from Source
 
-Requires **JDK 17** and **Android SDK 34**:
+Requires **JDK 17+** and **Android SDK 34**:
 
 ```bash
 cd android
+# Build release APK only
+gradle --no-daemon assembleRelease
+
+# Run unit/integration tests, lint, and build release APK
 gradle --no-daemon testReleaseUnitTest lintRelease assembleRelease
 ```
 
 - Release APK output: `android/app/build/outputs/apk/release/app-release.apk` (~700 KB, R8 minified).
-- Optional Windows helper script: [`build-apk.ps1`](build-apk.ps1) (downloads pinned Android CLI tools & Gradle with SHA-256 verification).
+- **Windows helper script** ([`build-apk.ps1`](build-apk.ps1) — downloads pinned Android CLI tools & Gradle with SHA-256 verification and copies the APK to `AmbiHueSync.apk`):
+  ```powershell
+  .\build-apk.ps1
+  ```
+  If Windows PowerShell blocks script execution due to execution policy:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\build-apk.ps1
+  ```
 - Legacy reference prototype (Python): [`prototype/`](prototype/) — kept for historical reference only; the Android app is self-contained.
 - Full version history: [`CHANGELOG.md`](CHANGELOG.md).
 
