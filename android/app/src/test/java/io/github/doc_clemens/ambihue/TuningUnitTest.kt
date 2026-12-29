@@ -595,4 +595,44 @@ class TuningUnitTest {
         val over = LightControl.mergeLightPatch(JSONObject(), "X".repeat(LightControl.MAX_LIGHT_NAME_LEN + 1), true, 1f)
         assertEquals(0, over.length())
     }
+
+    @Test
+    fun prefsCachesDecryptedSecretsInMemoryAndInvalidatesOnWriteOrReset() {
+        val keyBytes = ByteArray(32) { (it + 7).toByte() }
+        val inner = AesGcmSecretCipher({ javax.crypto.spec.SecretKeySpec(keyBytes, "AES") })
+        val decryptCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val encryptCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val countingCipher = object : SecretCipher {
+            override fun encrypt(plaintext: String): String {
+                encryptCalls.incrementAndGet()
+                return inner.encrypt(plaintext)
+            }
+            override fun decrypt(ciphertext: String): String? {
+                decryptCalls.incrementAndGet()
+                return inner.decrypt(ciphertext)
+            }
+        }
+        val sp = InMemorySharedPreferences()
+        // Pre-seed encrypted values as if persisted from a previous launch
+        sp.edit().putString("tv_user", inner.encrypt("user-a")).putString("tv_pass", inner.encrypt("pass-a")).apply()
+
+        val prefs = Prefs(sp, countingCipher)
+        repeat(10) {
+            assertEquals("user-a", prefs.tvUser)
+            assertEquals("pass-a", prefs.tvPass)
+            assertTrue(prefs.tvPaired)
+        }
+        assertEquals("expected only 2 decrypt calls total (1 per key), got ${decryptCalls.get()}", 2, decryptCalls.get())
+
+        // Writing a new secret updates cache immediately without extra decrypt
+        prefs.tvUser = "user-b"
+        assertEquals("user-b", prefs.tvUser)
+        assertEquals(2, decryptCalls.get())
+        assertEquals(1, encryptCalls.get())
+
+        // Reset clears cached values
+        prefs.resetTvPairing()
+        assertNull(prefs.tvUser)
+        assertFalse(prefs.tvPaired)
+    }
 }

@@ -32,12 +32,19 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     private val mapperDirty = AtomicBoolean(false)
     private val sessionDirty = AtomicBoolean(false)
     private val prefsDirty = AtomicBoolean(true)
+    private val idleLock = Object()
+    private val wakeAction: () -> Unit = { wakeLoop() }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             screenOn.set(i.action != Intent.ACTION_SCREEN_OFF)
-            worker?.interrupt()
+            wakeLoop()
         }
+    }
+
+    private fun wakeLoop() {
+        synchronized(idleLock) { idleLock.notifyAll() }
+        worker?.interrupt()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -54,6 +61,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         })
         web = WebConfig(this, prefs).also { it.start() }
         running.set(true)
+        wakeRef = wakeAction
         worker = Thread(::loop, "ambihue-sync").also { workerRef = it; it.start() }
     }
 
@@ -61,7 +69,12 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
 
     override fun onDestroy() {
         running.set(false)
-        worker?.interrupt()
+        wakeLoop()
+        val w = worker
+        runCatching { w?.join(1500) }
+        if (workerRef === w) workerRef = null
+        if (wakeRef === wakeAction) wakeRef = null
+        worker = null
         runCatching { unregisterReceiver(screenReceiver) }
         prefs.unregister(this)
         web?.stop()
@@ -74,16 +87,16 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 sessionDirty.set(true)
                 mapperDirty.set(true)
                 prefsDirty.set(true)
-                worker?.interrupt()
+                wakeLoop()
             }
             PrefImpact.REBUILD_MAPPER -> {
                 mapperDirty.set(true)
                 prefsDirty.set(true)
-                worker?.interrupt()
+                wakeLoop()
             }
             PrefImpact.WAKE_ONLY -> {
                 prefsDirty.set(true)
-                worker?.interrupt()
+                wakeLoop()
             }
             PrefImpact.NONE -> Unit
         }
@@ -103,19 +116,60 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
     // ------------------------------------------------------------------ main loop
     private fun sleep(ms: Long) = try { Thread.sleep(ms); true } catch (_: InterruptedException) { false }
 
+    private fun waitWhileIdle() {
+        synchronized(idleLock) {
+            if (running.get() && (!prefs.ready || prefs.mode == "off" || !screenOn.get())) {
+                runCatching { idleLock.wait() }
+            }
+        }
+        Thread.interrupted()
+    }
+
     private fun loop() {
+        var cachedTv: JointSpace? = null
+        var cachedTvKey: String? = null
+        var errorBackoffMs = ERROR_BACKOFF_MIN_MS
         while (running.get()) {
             try {
-                if (!prefs.ready || prefs.mode == "off" || !screenOn.get()) { status.set(Status.IDLE); sleep(2000); continue }
-                val tv = JointSpace(prefs.tvHost, prefs.tvUser, prefs.tvPass, certPin = prefs.tvCertPin, onCertPin = { prefs.tvCertPin = it })
-                if (prefs.mode == "ambilight" && !ambilightOn(tv)) { status.set(Status.WAITING); sleep(1500); continue }
+                if (!prefs.ready || prefs.mode == "off" || !screenOn.get()) {
+                    cachedTv = null
+                    cachedTvKey = null
+                    errorBackoffMs = ERROR_BACKOFF_MIN_MS
+                    status.set(Status.IDLE)
+                    waitWhileIdle()
+                    continue
+                }
+                val host = prefs.tvHost
+                val user = prefs.tvUser
+                val pass = prefs.tvPass
+                val pin = prefs.tvCertPin
+                val tvKey = "$host\u0000$user\u0000$pass\u0000$pin"
+                val existingTv = cachedTv
+                val tv = if (existingTv != null && cachedTvKey == tvKey) {
+                    existingTv
+                } else {
+                    JointSpace(host, user, pass, certPin = pin, onCertPin = { prefs.tvCertPin = it }).also {
+                        cachedTv = it
+                        cachedTvKey = tvKey
+                    }
+                }
+                if (prefs.mode == "ambilight" && !ambilightOn(tv)) {
+                    errorBackoffMs = ERROR_BACKOFF_MIN_MS
+                    status.set(Status.WAITING)
+                    sleep(1500)
+                    continue
+                }
+                errorBackoffMs = ERROR_BACKOFF_MIN_MS
                 streamSession(tv)
             } catch (e: Exception) {
+                cachedTv = null
+                cachedTvKey = null
                 Log.w(TAG, "sync error: ${e.javaClass.simpleName}")
                 val msg = e.message ?: e.javaClass.simpleName
                 status.set(Status.ERROR); lastError.set(msg)
                 diagnostics.recordReconnect(msg)
-                sleep(5000)
+                val wokeEarly = !sleep(errorBackoffMs)
+                errorBackoffMs = if (wokeEarly) ERROR_BACKOFF_MIN_MS else (errorBackoffMs * 2L).coerceAtMost(ERROR_BACKOFF_MAX_MS)
             }
         }
     }
@@ -130,9 +184,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
      */
     private fun restLights(capable: Map<String, String>) = if (prefs.stripMode == "precise") capable else emptyMap()
 
-    private inner class Output(val hue: Hue, val area: Hue.Area) {
-        val names = hue.channelNames(area)
-        val capable: Map<String, String> = runCatching { hue.gradientLights(area) }.getOrDefault(emptyMap())
+    private inner class Output(val hue: Hue, val area: Hue.Area, private val catalog: Hue.Catalog) {
+        val names = hue.channelNames(area, catalog)
+        val capable: Map<String, String> = runCatching { hue.gradientLights(area, catalog) }.getOrDefault(emptyMap())
             .also { hasGradient = it.isNotEmpty() }
         val gradients: Map<String, GradientDriver> = restLights(capable).mapValues { GradientDriver(hue, it.value) }
         fun outdated() = restLights(capable).keys != gradients.keys
@@ -146,9 +200,9 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         fun start() {
             if (streamIds.isNotEmpty()) {
                 val clientKey = prefs.clientKey?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("Hue client key missing")
-                stream = HueStream(hue, area, clientKey).also { it.start() }
+                stream = HueStream(hue, area, clientKey, catalog).also { it.start() }
             } else {
-                snapshot = runCatching { hue.snapshot(area) }.getOrNull()
+                snapshot = runCatching { hue.snapshot(area, catalog) }.getOrNull()
             }
             if (gradients.isEmpty()) restRate.set(0f)
             if (gradients.isNotEmpty()) restThread = Thread({
@@ -207,7 +261,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val areaId = prefs.areaId?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("entertainment area not configured")
         val hue = Hue(bridgeIp, prefs.appKey, certPin = prefs.hueCertPin, onCertPin = { prefs.hueCertPin = it })
         val area = hue.areas().firstOrNull { it.id == areaId } ?: throw IllegalStateException("entertainment area not found")
-        val out = Output(hue, area)
+        val catalog = hue.loadCatalog()
+        val out = Output(hue, area, catalog)
         val names = out.names
         knownLights.set(names.values.distinct())
         var currentChannels = area.channels
@@ -215,7 +270,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val pendingChannelsRef = AtomicReference<org.json.JSONArray?>(null)
         val topo = tv.topology() ?: throw IllegalStateException("TV not reachable")
         hasBottom = topo.optInt("bottom") > 0
-        val strips = runCatching { Strips.candidates(hue, area) }.getOrDefault(emptyList())
+        val strips = runCatching { Strips.candidates(hue, area, catalog) }.getOrDefault(emptyList())
         fun mappers(): Pair<Mapper, Pair<Mapper, Map<Int, Pair<String, Int>>>> {
             val lights = Strips.effective(prefs.lights, strips)
             val (pc, pids) = pointChannels(out.gradients.keys, lights)
@@ -268,6 +323,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             var lastCheckNs = 0L
             var useMeasuredUntilNs = 0L
             var prevCols: Map<Zone, FloatArray> = emptyMap()
+            var consecutiveErrors = 0
             val checkIntervalNs = 1_500_000_000L
             val recheckProcessedNs = 3_000_000_000L
             while (active.get()) {
@@ -282,6 +338,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                         src = "measured"
                         cols = tv.readLayer("measured")
                     }
+                    consecutiveErrors = 0
                     val changed = !SyncDiagnostics.framesEqual(prevCols, cols)
                     prevCols = cols
                     val latencyMs = ((System.nanoTime() - t0Ns) / 1_000_000L).coerceAtLeast(0L)
@@ -292,8 +349,14 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                         if (!ambilightOn(tv)) active.set(false)
                     }
                 } catch (e: Exception) {
+                    consecutiveErrors++
                     diagnostics.recordReadError(e.message ?: e.javaClass.simpleName)
-                    try { Thread.sleep(500) } catch (_: InterruptedException) {}
+                    if (consecutiveErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                        active.set(false)
+                        break
+                    }
+                    val backoffMs = (250L shl (consecutiveErrors - 1).coerceAtMost(3)).coerceAtMost(2_000L)
+                    try { Thread.sleep(backoffMs) } catch (_: InterruptedException) {}
                 }
                 val frameNs = 1_000_000_000L / prefs.fps.coerceIn(5, 25)
                 val waitMs = (frameNs - (System.nanoTime() - t0Ns)) / 1_000_000L
@@ -323,6 +386,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
 
             var frames = 0
             var tStatNs = System.nanoTime()
+            var lastGradientComputeNs = 0L
+            val gradientIntervalNs = REST_INTERVAL_MS * 1_000_000L
             val statWindowNs = 5_000_000_000L
             while (running.get() && active.get() && screenOn.get()) {
                 val t0Ns = System.nanoTime()
@@ -364,15 +429,19 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     cachedMinuteOfDay = NightSchedule.currentMinutesOfDay()
                     lastMinuteCheckNs = t0Ns
                 }
-                val (nBri, nWhite) = if (nightConfig.enabled) {
-                    NightSchedule.effectiveMultipliers(cachedMinuteOfDay, nightConfig)
+                val nightActive = nightConfig.enabled && NightSchedule.isActive(cachedMinuteOfDay, nightConfig)
+                val effBri = if (nightActive) {
+                    brightness * (nightConfig.brightnessScale.takeIf { it.isFinite() }?.coerceIn(0.1f, 1f) ?: 1f)
                 } else {
-                    1f to 1f
+                    brightness
                 }
-                val effBri = brightness * nBri
-                val effWhite = whiteBrightness * nWhite
+                val effWhite = if (nightActive) {
+                    whiteBrightness * (nightConfig.whiteScale.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f)
+                } else {
+                    whiteBrightness
+                }
                 val smoothed = smoother.step(
-                    mapper.map(cols),
+                    mapper.map(cols, reuseOutput = true),
                     smoothingMs,
                     effBri,
                     saturation,
@@ -382,6 +451,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     minBrightness,
                     minBrightnessWarm,
                     preserveHue,
+                    reuseOutput = true,
                 )
                 val controlled = LightControl.applyToChannels(smoothed, names, lightOverrides)
                 val finalStream = liveVisualizer.applyIdentifyOverlay(controlled, names, t0Ns)
@@ -390,9 +460,10 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                 if (liveVisualizer.shouldPublish(t0Ns)) {
                     liveVisualizer.update(cols, channelPositionsRef.get(), finalStream, names, flipRight, flipBottom, t0Ns)
                 }
-                if (out.gradients.isNotEmpty()) {
+                if (out.gradients.isNotEmpty() && (lastGradientComputeNs == 0L || t0Ns - lastGradientComputeNs >= gradientIntervalNs)) {
+                    lastGradientComputeNs = t0Ns
                     val pc = pointSmoother.step(
-                        pm.first.map(cols),
+                        pm.first.map(cols, reuseOutput = true),
                         smoothingMs,
                         effBri,
                         saturation,
@@ -402,9 +473,10 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                         minBrightness,
                         minBrightnessWarm,
                         preserveHue,
+                        reuseOutput = true,
                     )
                     val byLight = HashMap<String, Array<FloatArray>>()
-                    for ((id, c) in pc) { val (n, i) = pm.second[id] ?: continue; byLight.getOrPut(n) { Array(5) { FloatArray(3) } }[i] = c }
+                    for ((id, c) in pc) { val (n, i) = pm.second[id] ?: continue; byLight.getOrPut(n) { Array(5) { FloatArray(3) } }[i] = c.copyOf() }
                     out.sendPoints(
                         byLight.mapValues { (n, v) ->
                             val ordered = if (lightsCfg.optJSONObject(n)?.optBoolean("reverse") == true) v.reversed() else v.toList()
@@ -453,13 +525,17 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val restRate = AtomicReference(0f)
         /** Gradient REST updates: ~3/s per strip, low enough to leave the Zigbee network room for the stream. */
         const val REST_INTERVAL_MS = 330L
+        private const val ERROR_BACKOFF_MIN_MS = 2_000L
+        private const val ERROR_BACKOFF_MAX_MS = 30_000L
+        private const val MAX_CONSECUTIVE_READ_ERRORS = 10
         val knownLights = AtomicReference<List<String>>(emptyList())
         val diagnostics = SyncDiagnostics()
         val liveVisualizer = LiveVisualizer()
 
         @Volatile private var workerRef: Thread? = null
+        @Volatile private var wakeRef: (() -> Unit)? = null
         /** Wake the main loop now instead of after its current pause. */
-        fun poke() { workerRef?.interrupt() }
+        fun poke() { wakeRef?.invoke() ?: workerRef?.interrupt() }
 
         fun start(ctx: Context) {
             val i = Intent(ctx, SyncService::class.java)

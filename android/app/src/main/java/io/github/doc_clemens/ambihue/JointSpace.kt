@@ -37,6 +37,11 @@ class JointSpace(
     private var nc = 0
     private var cachedHa1Key: String? = null
     private var cachedHa1: String? = null
+    private var cachedHa2Method: String? = null
+    private var cachedHa2Uri: String? = null
+    private var cachedHa2: String? = null
+    private val md5Digest: MessageDigest = MessageDigest.getInstance("MD5")
+    private val cnonceBytes = ByteArray(8)
     private val sslFactory by lazy { Net.sslFactoryPinned(certPin, onCertPin) }
 
     fun get(path: String) = request("GET", path, null)
@@ -88,8 +93,10 @@ class JointSpace(
         cachedHa1Key = null; cachedHa1 = null
     }
 
-    private fun md5(s: String): String =
-        Net.toHex(MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8)))
+    private fun md5(s: String): String {
+        md5Digest.reset()
+        return Net.toHex(md5Digest.digest(s.toByteArray(Charsets.UTF_8)))
+    }
 
     private fun ha1(): String {
         val key = "$user:$realm:$pass"
@@ -101,17 +108,33 @@ class JointSpace(
         }
     }
 
+    private fun ha2(method: String, uri: String): String {
+        val cached = cachedHa2
+        if (cached != null && method == cachedHa2Method && uri == cachedHa2Uri) return cached
+        return md5("$method:$uri").also {
+            cachedHa2Method = method
+            cachedHa2Uri = uri
+            cachedHa2 = it
+        }
+    }
+
     private fun authHeader(method: String, uri: String): String {
         val ha1Val = ha1()
-        val ha2 = md5("$method:$uri")
+        val ha2Val = ha2(method, uri)
         nc++
         val ncs = String.format(Locale.US, "%08x", nc)
-        val cnonceBytes = ByteArray(8).also { Net.secureRandom.nextBytes(it) }
+        Net.secureRandom.nextBytes(cnonceBytes)
         val cnonce = Net.toHex(cnonceBytes)
-        val response = if (qop != null) md5("$ha1Val:$nonce:$ncs:$cnonce:auth:$ha2") else md5("$ha1Val:$nonce:$ha2")
-        val sb = StringBuilder("Digest username=\"$user\", realm=\"$realm\", nonce=\"$nonce\", uri=\"$uri\", response=\"$response\", algorithm=MD5")
-        if (qop != null) sb.append(", qop=auth, nc=$ncs, cnonce=\"$cnonce\"")
-        if (opaque != null) sb.append(", opaque=\"$opaque\"")
+        val response = if (qop != null) md5("$ha1Val:$nonce:$ncs:$cnonce:auth:$ha2Val") else md5("$ha1Val:$nonce:$ha2Val")
+        val sb = StringBuilder(220)
+        sb.append("Digest username=\"").append(user)
+            .append("\", realm=\"").append(realm)
+            .append("\", nonce=\"").append(nonce)
+            .append("\", uri=\"").append(uri)
+            .append("\", response=\"").append(response)
+            .append("\", algorithm=MD5")
+        if (qop != null) sb.append(", qop=auth, nc=").append(ncs).append(", cnonce=\"").append(cnonce).append('"')
+        if (opaque != null) sb.append(", opaque=\"").append(opaque).append('"')
         return sb.toString()
     }
 

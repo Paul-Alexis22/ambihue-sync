@@ -66,6 +66,7 @@ class AesGcmSecretCipher(
         private const val KEY_ALIAS = "ambihue_prefs_v1"
 
         private val keyLock = Any()
+        @Volatile private var cachedAndroidKey: SecretKey? = null
 
         /** Creates an AndroidKeyStore-backed AES-256-GCM cipher when running on Android, else null. */
         fun androidKeystoreOrNull(): SecretCipher? = runCatching {
@@ -76,54 +77,81 @@ class AesGcmSecretCipher(
             c
         }.getOrNull()
 
-        private fun getOrCreateAndroidKey(): SecretKey = synchronized(keyLock) {
-            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-            val spec = KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setRandomizedEncryptionRequired(true)
-                .build()
-            gen.init(spec)
-            gen.generateKey()
+        private fun getOrCreateAndroidKey(): SecretKey {
+            cachedAndroidKey?.let { return it }
+            return synchronized(keyLock) {
+                cachedAndroidKey?.let { return it }
+                val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+                val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+                if (existing != null) {
+                    cachedAndroidKey = existing
+                    return existing
+                }
+                val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+                gen.init(spec)
+                gen.generateKey().also { cachedAndroidKey = it }
+            }
         }
     }
 }
 
 /** All settings live in one SharedPreferences file; secrets are encrypted at rest via Android Keystore. */
-class Prefs(
+class Prefs private constructor(
     private val p: SharedPreferences,
-    private val secretCipher: SecretCipher? = null,
+    private val cipherProvider: () -> SecretCipher?,
 ) {
+    constructor(p: SharedPreferences, secretCipher: SecretCipher? = null) : this(p, { secretCipher })
+
     constructor(ctx: Context) : this(
         ctx.getSharedPreferences("ambihue", Context.MODE_PRIVATE),
-        sharedDeviceCipher,
+        { sharedDeviceCipher },
     )
 
+    /** In-memory cache of `key -> (rawStoredValue, plaintext)` so repeated reads never re-hit Keystore/AES-GCM. */
+    private val secretCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+
     private fun getSecret(key: String): String? {
-        val raw = p.getString(key, null) ?: return null
-        val cipher = secretCipher ?: return raw
+        val raw = p.getString(key, null) ?: run {
+            secretCache.remove(key)
+            return null
+        }
+        secretCache[key]?.let { (cachedRaw, cachedPlain) ->
+            if (cachedRaw == raw) return cachedPlain
+        }
+        val cipher = cipherProvider() ?: return raw
         if (raw.startsWith(AesGcmSecretCipher.PREFIX)) {
-            return cipher.decrypt(raw)
+            val plain = cipher.decrypt(raw) ?: return null
+            secretCache[key] = raw to plain
+            return plain
         }
         // Transparent one-time migration of legacy plaintext secrets into encrypted form
-        runCatching { cipher.encrypt(raw) }.getOrNull()?.let { enc ->
+        val enc = runCatching { cipher.encrypt(raw) }.getOrNull()
+        if (enc != null) {
             p.edit().putString(key, enc).apply()
+            secretCache[key] = enc to raw
+        } else {
+            secretCache[key] = raw to raw
         }
         return raw
     }
 
     private fun putSecret(key: String, v: String?) {
         if (v == null) {
+            secretCache.remove(key)
             p.edit().remove(key).apply()
             return
         }
-        val toStore = secretCipher?.let { c -> runCatching { c.encrypt(v) }.getOrNull() } ?: v
+        val toStore = cipherProvider()?.let { c -> runCatching { c.encrypt(v) }.getOrNull() } ?: v
+        secretCache[key] = toStore to v
         p.edit().putString(key, toStore).apply()
     }
 
@@ -323,29 +351,43 @@ class Prefs(
             .apply()
     }
 
-    fun resetHuePairing() = p.edit()
-        .remove("bridge_ip")
-        .remove("app_key")
-        .remove("client_key")
-        .remove("hue_cert_pin")
-        .remove("area_id")
-        .remove("area_name")
-        .apply()
+    fun resetHuePairing() {
+        secretCache.remove("app_key")
+        secretCache.remove("client_key")
+        p.edit()
+            .remove("bridge_ip")
+            .remove("app_key")
+            .remove("client_key")
+            .remove("hue_cert_pin")
+            .remove("area_id")
+            .remove("area_name")
+            .apply()
+    }
 
-    fun resetTvPairing() = p.edit()
-        .remove("tv_user")
-        .remove("tv_pass")
-        .remove("tv_cert_pin")
-        .apply()
+    fun resetTvPairing() {
+        secretCache.remove("tv_user")
+        secretCache.remove("tv_pass")
+        p.edit()
+            .remove("tv_user")
+            .remove("tv_pass")
+            .remove("tv_cert_pin")
+            .apply()
+    }
 
     fun resetArea() = p.edit()
         .remove("area_id")
         .remove("area_name")
         .apply()
 
-    fun resetPairing() = p.edit().remove("tv_user").remove("tv_pass").remove("tv_cert_pin")
-        .remove("bridge_ip").remove("app_key").remove("client_key").remove("hue_cert_pin")
-        .remove("area_id").remove("area_name").apply()
+    fun resetPairing() {
+        secretCache.remove("tv_user")
+        secretCache.remove("tv_pass")
+        secretCache.remove("app_key")
+        secretCache.remove("client_key")
+        p.edit().remove("tv_user").remove("tv_pass").remove("tv_cert_pin")
+            .remove("bridge_ip").remove("app_key").remove("client_key").remove("hue_cert_pin")
+            .remove("area_id").remove("area_name").apply()
+    }
 
     val tvPaired get() = tvUser != null && tvPass != null
     val huePaired get() = bridgeIp != null && appKey != null && clientKey != null

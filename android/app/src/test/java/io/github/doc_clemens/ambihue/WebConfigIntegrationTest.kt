@@ -961,4 +961,34 @@ class WebConfigIntegrationTest {
             hardened.stop()
         }
     }
+
+    @Test
+    fun htmlEndpointSupportsEtag304AndGzipCompression() {
+        // 1. Plain GET / returns ETag and uncompressed HTML
+        val c1 = URL("http://127.0.0.1:${web.boundPort}/").openConnection() as HttpURLConnection
+        c1.setRequestProperty("Accept-Encoding", "identity")
+        assertEquals(200, c1.responseCode)
+        val etag = c1.getHeaderField("ETag")
+        assertTrue("expected quoted ETag header, got: $etag", etag != null && etag.startsWith("\"") && etag.endsWith("\""))
+        val plainBody = c1.inputStream.bufferedReader().use { it.readText() }
+        c1.disconnect()
+
+        // 2. Conditional GET with matching If-None-Match returns 304 with empty body
+        val c304 = URL("http://127.0.0.1:${web.boundPort}/").openConnection() as HttpURLConnection
+        c304.setRequestProperty("If-None-Match", etag)
+        assertEquals(304, c304.responseCode)
+        assertEquals(etag, c304.getHeaderField("ETag"))
+        val empty304 = runCatching { c304.inputStream.readBytes() }.getOrDefault(ByteArray(0))
+        assertEquals(0, empty304.size)
+        c304.disconnect()
+
+        // 3. GET with Accept-Encoding: gzip returns gzipped payload matching plainBody
+        val cGz = URL("http://127.0.0.1:${web.boundPort}/").openConnection() as HttpURLConnection
+        cGz.setRequestProperty("Accept-Encoding", "gzip")
+        assertEquals(200, cGz.responseCode)
+        assertEquals("gzip", cGz.getHeaderField("Content-Encoding"))
+        val unzipped = java.util.zip.GZIPInputStream(cGz.inputStream).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        assertEquals(plainBody, unzipped)
+        cGz.disconnect()
+    }
 }

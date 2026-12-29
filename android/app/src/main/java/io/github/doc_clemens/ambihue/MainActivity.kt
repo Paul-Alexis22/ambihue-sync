@@ -50,11 +50,15 @@ class MainActivity : Activity() {
     private lateinit var qr: ImageView
     private lateinit var gradientView: GradientView
     private var shownUrl: String? = null
-    private var cachedIp: String? = null
-    private var cachedIpAtMs: Long = 0L
+    @Volatile private var cachedIp: String? = null
+    @Volatile private var cachedIpAtMs: Long = 0L
+    @Volatile private var ipRefreshing = false
     private var rotateConfirmUntilMs: Long = 0L
     private var actionsFocusedOnce = false
     private val ui = Handler(Looper.getMainLooper())
+    private val bg = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ambihue-ui-bg").apply { isDaemon = true }
+    }
     private val t = Net::t
 
     private val refreshRunnable = object : Runnable {
@@ -203,24 +207,46 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    private fun setupUrlCached(): String? {
+    private fun refreshIpAsyncIfNeeded() {
         val now = SystemClock.elapsedRealtime()
-        val ip = if (cachedIp != null && now - cachedIpAtMs < 5000L) {
-            cachedIp
-        } else {
-            WebConfig.localIp().also {
-                cachedIp = it
-                cachedIpAtMs = now
+        if (ipRefreshing || (cachedIp != null && now - cachedIpAtMs < 5000L)) return
+        ipRefreshing = true
+        runCatching {
+            bg.execute {
+                val ip = WebConfig.localIp()
+                cachedIp = ip
+                cachedIpAtMs = SystemClock.elapsedRealtime()
+                ipRefreshing = false
+                if (visible) ui.post { if (!isDestroyed) refresh() }
+            }
+        }.onFailure { ipRefreshing = false }
+    }
+
+    private fun setupUrlCached(): String? {
+        refreshIpAsyncIfNeeded()
+        return cachedIp?.let { "http://$it:${WebConfig.PORT}/#t=${prefs.webToken}" }
+    }
+
+    private fun renderQrAsync(targetUrl: String) {
+        runCatching {
+            bg.execute {
+                val bmp = qrBitmap(targetUrl, 520)
+                ui.post {
+                    if (!isDestroyed && shownUrl == targetUrl) {
+                        qr.setImageBitmap(bmp)
+                    } else {
+                        bmp.recycle()
+                    }
+                }
             }
         }
-        return ip?.let { "http://$it:${WebConfig.PORT}/#t=${prefs.webToken}" }
     }
 
     private fun refresh() {
         val u = setupUrlCached()
         if (u != shownUrl) {
             shownUrl = u
-            if (u != null) qr.setImageBitmap(qrBitmap(u, 520)) else qr.setImageDrawable(null)
+            if (u != null) renderQrAsync(u) else qr.setImageDrawable(null)
             url.text = u?.substringBefore("/#") ?: ""
         }
         if (u == null) {
@@ -257,10 +283,13 @@ class MainActivity : Activity() {
         } else {
             "⏸  " + t("Pause", "Pause")
         }
-        val activePresetId = Presets.resolveActivePreset(prefs)
-        val activePreset = Presets.find(activePresetId, prefs.customPresets)
-        val presetText = if (activePreset != null) {
-            t("✦  ${activePreset.nameFr}", "✦  ${activePreset.nameEn}")
+        val customPresets = prefs.customPresets
+        val activePresetId = prefs.activePreset?.let { id ->
+            val p = Presets.find(id, customPresets)
+            if (p != null && Presets.matchesPrefs(p, prefs)) p else null
+        }
+        val presetText = if (activePresetId != null) {
+            t("✦  ${activePresetId.nameFr}", "✦  ${activePresetId.nameEn}")
         } else {
             t("✦  Personnalisé", "✦  Custom")
         }
@@ -280,6 +309,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
+        bg.shutdownNow()
+        if (::qr.isInitialized) qr.setImageDrawable(null)
         super.onDestroy()
     }
 
