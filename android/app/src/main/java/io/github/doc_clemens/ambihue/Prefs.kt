@@ -290,6 +290,42 @@ class Prefs private constructor(
             whiteScale = nightWhiteScale,
         )
 
+    /** Automatic intermission ("Entracte") pause-lighting settings (disabled by default). */
+    var intermissionEnabled: Boolean
+        get() = p.getBoolean("intermission_enabled", false)
+        set(v) = p.edit().putBoolean("intermission_enabled", v).apply()
+    var intermissionDelaySec: Int
+        get() = p.getInt("intermission_delay_sec", IntermissionConfig.DEFAULT_DELAY_SEC)
+            .coerceIn(IntermissionConfig.MIN_DELAY_SEC, IntermissionConfig.MAX_DELAY_SEC)
+        set(v) = p.edit().putInt(
+            "intermission_delay_sec",
+            v.coerceIn(IntermissionConfig.MIN_DELAY_SEC, IntermissionConfig.MAX_DELAY_SEC),
+        ).apply()
+    var intermissionBrightness: Float
+        get() = safeFloat(
+            "intermission_brightness",
+            IntermissionConfig.DEFAULT_BRIGHTNESS,
+            IntermissionConfig.MIN_BRIGHTNESS,
+            IntermissionConfig.MAX_BRIGHTNESS,
+        )
+        set(v) = putSafeFloat(
+            "intermission_brightness",
+            v,
+            IntermissionConfig.DEFAULT_BRIGHTNESS,
+            IntermissionConfig.MIN_BRIGHTNESS,
+            IntermissionConfig.MAX_BRIGHTNESS,
+        )
+    var intermissionZone: String
+        get() = IntermissionConfig.normalizeZone(p.getString("intermission_zone", IntermissionConfig.ZONE_REAR))
+        set(v) = p.edit().putString("intermission_zone", IntermissionConfig.normalizeZone(v)).apply()
+    val intermissionConfig: IntermissionConfig
+        get() = IntermissionConfig(
+            enabled = intermissionEnabled,
+            delaySec = intermissionDelaySec,
+            brightness = intermissionBrightness,
+            zone = intermissionZone,
+        )
+
     /** Currently selected preset ID (cleared automatically when sliders diverge). */
     var activePreset: String?
         get() = p.getString("active_preset", null)

@@ -35,6 +35,7 @@ AmbiHue Sync runs as a lightweight foreground service (~700 KB R8-minified APK) 
 - **Embedded mobile web UI (EN / FR, PWA):** scan the TV QR code to open the local 4-tab web interface (*Home*, *Colours*, *Lights*, *System*) — no companion app required.
 - **Live "Salon 2.5D" visualizer:** real-time 4-view SVG preview (*2.5D Room*, *3/4 Angle*, *Front*, *Top*) driven by your Hue Entertainment Area's actual 3D `(x, y, z)` coordinates (supporting multi-bulb fixtures and continuous Gradient ribbons), with automatic layout refresh while open and tap-to-identify blinking per lamp.
 - **Fine colour tuning & Gradient strips:** 6 built-in presets (*Cinema*, *Ambilight Max*, *Gaming / Sports*, *Relaxed*, *Night*, *Default*) + custom presets, interactive response curve, inline `i` help tooltips on every colour/fine-tuning control, OLED black floor with warm tint, automatic night schedule, per-light enable/gain overrides, JSON config export/import, and 5-point Gradient strip support (*Fast* 3-segment DTLS or *Precise* 5-point CLIP v2 REST).
+- **Intermission mode (automatic movie-pause lighting):** detects frozen pictures and gently brings up a warm 2700K glow on rear sofa lights (or all lights) after a configurable delay, fading back to live Ambilight as soon as playback resumes — with a one-tap *Pause / Enable* button right on the *Home* screen.
 - **Local automation API:** `POST /api/toggle` and `GET /api/state` with built-in copyable snippets for **Home Assistant**, **Android** shortcuts, and `curl`.
 - **Hardened for home LANs:** TOFU X.509 SHA-256 TLS pinning for TV & Hue Bridge, Android Keystore AES-256-GCM at-rest encryption for credentials/tokens, `#t=` QR fragment + header-only `X-Token`, anti-DNS-Rebinding `Host`/`Origin`/Fetch Metadata guards, Slowloris deadline + per-IP connection cap + LRU rate-limiter, zero-`.innerHTML` DOM/SVG with CSP SHA-256 + `require-trusted-types-for 'script'`, and Android Auto Backup exclusions.
 
@@ -106,7 +107,7 @@ rest_command:
 ```mermaid
 flowchart LR
     TV["Philips TV<br/>JointSpace v6 (HTTPS :1926)"] -->|"GET processed/measured<br/>(5–25 fps, TOFU TLS pin)"| Reader["SyncService<br/>ambihue-reader"]
-    Reader --> Pipeline["Mapper → Smoother → LightControl<br/>(reusable hot-loop buffers)"]
+    Reader --> Pipeline["Mapper → Smoother → LightControl → Intermission<br/>(reusable hot-loop buffers)"]
     Pipeline -->|"DTLS 1.2 PSK GCM<br/>(UDP :2100, ~25 fps)"| Bridge["Philips Hue Bridge v2"]
     Pipeline -->|"Optional 5-pt Gradient<br/>(CLIP v2 REST, 3 Hz)"| Bridge
     Phone["Phone / Home Assistant<br/>(LAN HTTP :8099, X-Token)"] <-->|"ETag/gzip UI & JSON API"| Web["WebConfig<br/>(embedded server)"]

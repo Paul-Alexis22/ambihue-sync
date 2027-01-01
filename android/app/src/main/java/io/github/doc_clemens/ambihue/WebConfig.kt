@@ -610,6 +610,21 @@ class WebConfig(
             }
             dbl("nightBrightnessScale")?.let { prefs.nightBrightnessScale = it.toFloat().coerceIn(0.1f, 1f) }
             dbl("nightWhiteScale")?.let { prefs.nightWhiteScale = it.toFloat().coerceIn(0f, 1f) }
+            boolv("intermissionEnabled")?.let { prefs.intermissionEnabled = it }
+            intv("intermissionDelaySec")?.let {
+                prefs.intermissionDelaySec = it.coerceIn(IntermissionConfig.MIN_DELAY_SEC, IntermissionConfig.MAX_DELAY_SEC)
+            }
+            dbl("intermissionBrightness")?.let {
+                prefs.intermissionBrightness = it.toFloat().coerceIn(IntermissionConfig.MIN_BRIGHTNESS, IntermissionConfig.MAX_BRIGHTNESS)
+            }
+            if (j.has("intermissionZone") && !j.isNull("intermissionZone")) {
+                (j.opt("intermissionZone") as? String)?.let { rawZone ->
+                    val norm = rawZone.trim().lowercase(Locale.US)
+                    if (norm in setOf(IntermissionConfig.ZONE_REAR, IntermissionConfig.ZONE_ALL)) {
+                        prefs.intermissionZone = norm
+                    }
+                }
+            }
             if (j.has("stripMode") && !j.isNull("stripMode")) (j.opt("stripMode") as? String)?.let { if (it in setOf("fast", "precise")) prefs.stripMode = it }
             intv("tvWidthCm")?.let { prefs.tvWidthCm = if (it <= 0) 0 else it.coerceIn(30, 400) }
             boolv("flipRight")?.let { prefs.flipRight = it }
@@ -677,6 +692,8 @@ class WebConfig(
                 .put("mode", prefs.mode)
                 .put("targetFps", prefs.fps)
                 .put("nightActive", NightSchedule.isActive(nowMinutesProvider(), prefs.nightConfig))
+                .put("intermissionEnabled", prefs.intermissionEnabled)
+                .put("intermissionActive", SyncService.intermissionActive.get())
                 .put("minBrightness", prefs.minBrightness.toDouble())
                 .put("preserveHue", prefs.preserveHue)
                 .put("diagnostics", diagnostics.toJson())
@@ -725,7 +742,7 @@ class WebConfig(
 
         "/api/live" -> {
             liveVisualizer.markWatched()
-            liveVisualizer.toJson(SyncService.status.get().name)
+            liveVisualizer.toJson(SyncService.status.get().name, intermissionActive = SyncService.intermissionActive.get())
         }
 
         "/api/lights/identify" -> {
@@ -807,6 +824,11 @@ class WebConfig(
             .put("nightBrightnessScale", prefs.nightBrightnessScale.toDouble())
             .put("nightWhiteScale", prefs.nightWhiteScale.toDouble())
             .put("nightActive", nightActive)
+            .put("intermissionEnabled", prefs.intermissionEnabled)
+            .put("intermissionDelaySec", prefs.intermissionDelaySec)
+            .put("intermissionBrightness", prefs.intermissionBrightness.toDouble())
+            .put("intermissionZone", prefs.intermissionZone)
+            .put("intermissionActive", SyncService.intermissionActive.get())
             .put("activePreset", Presets.resolveActivePreset(prefs) ?: JSONObject.NULL)
             .put("presets", Presets.toJsonArray(prefs.customPresets))
             .put("tvWidthCm", prefs.tvWidthCm)

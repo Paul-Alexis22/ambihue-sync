@@ -193,7 +193,7 @@ class LiveVisualizer(
         identify.set(null)
     }
 
-    fun toJson(status: String, nowNs: Long = nanoClock()): JSONObject {
+    fun toJson(status: String, nowNs: Long = nanoClock(), intermissionActive: Boolean = false): JSONObject {
         val snap = snapshot.get()
         val edgesJson = JSONObject()
         for (side in SIDES) {
@@ -220,6 +220,7 @@ class LiveVisualizer(
             .put("ok", true)
             .put("status", status)
             .put("active", snap != null && status == "SYNCING")
+            .put("intermissionActive", intermissionActive && status == "SYNCING")
             .put("updatedAtMs", snap?.updatedAtMs ?: 0L)
             .put("identifying", currentIdentifying(nowNs) ?: JSONObject.NULL)
             .put("edges", edgesJson)

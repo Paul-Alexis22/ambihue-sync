@@ -22,6 +22,7 @@ class WebConfigIntegrationTest {
     @Before
     fun setUp() {
         SyncService.fps.set(0f)
+        SyncService.intermissionActive.set(false)
         SyncService.knownLights.set(emptyList())
         diagNowMs = 1_700_000_000_000L
         diag = SyncDiagnostics { diagNowMs }
@@ -54,6 +55,7 @@ class WebConfigIntegrationTest {
     fun tearDown() {
         web.stop()
         SyncService.fps.set(0f)
+        SyncService.intermissionActive.set(false)
         SyncService.knownLights.set(emptyList())
     }
 
@@ -1007,5 +1009,75 @@ class WebConfigIntegrationTest {
         val unzipped = java.util.zip.GZIPInputStream(cGz.inputStream).bufferedReader(Charsets.UTF_8).use { it.readText() }
         assertEquals(plainBody, unzipped)
         cGz.disconnect()
+    }
+
+    @Test
+    fun intermissionApiSettingsStateLiveDiagnosticsAndExportRoundTrip() {
+        SyncService.status.set(SyncService.Status.SYNCING)
+        SyncService.intermissionActive.set(false)
+        try {
+            // Defaults in /api/state
+            val s0 = JSONObject(req("GET", "/api/state").second)
+            assertFalse(s0.getBoolean("intermissionEnabled"))
+            assertEquals(IntermissionConfig.DEFAULT_DELAY_SEC, s0.getInt("intermissionDelaySec"))
+            assertEquals(IntermissionConfig.DEFAULT_BRIGHTNESS.toDouble(), s0.getDouble("intermissionBrightness"), 1e-4)
+            assertEquals("rear", s0.getString("intermissionZone"))
+            assertFalse(s0.getBoolean("intermissionActive"))
+
+            // Enable + tune via /api/settings (including clamping & invalid zone rejection)
+            val r1 = JSONObject(
+                req(
+                    "POST",
+                    "/api/settings",
+                    """{"intermissionEnabled":true,"intermissionDelaySec":12,"intermissionBrightness":0.45,"intermissionZone":"all"}""",
+                ).second
+            )
+            assertTrue(r1.getBoolean("ok"))
+            assertTrue(prefs.intermissionEnabled)
+            assertEquals(12, prefs.intermissionDelaySec)
+            assertEquals(0.45f, prefs.intermissionBrightness, 1e-4f)
+            assertEquals("all", prefs.intermissionZone)
+
+            // Out-of-bounds clamping & unknown zone ignored
+            assertTrue(
+                JSONObject(
+                    req(
+                        "POST",
+                        "/api/settings",
+                        """{"intermissionDelaySec":1,"intermissionBrightness":9.0,"intermissionZone":"invalid"}""",
+                    ).second
+                ).getBoolean("ok")
+            )
+            assertEquals(IntermissionConfig.MIN_DELAY_SEC, prefs.intermissionDelaySec)
+            assertEquals(IntermissionConfig.MAX_BRIGHTNESS, prefs.intermissionBrightness, 1e-4f)
+            assertEquals("all", prefs.intermissionZone)
+
+            // Live + diagnostics + state reflect active intermission while SYNCING
+            SyncService.intermissionActive.set(true)
+            val s1 = JSONObject(req("GET", "/api/state").second)
+            assertTrue(s1.getBoolean("intermissionActive"))
+            val live = JSONObject(req("GET", "/api/live").second)
+            assertTrue(live.getBoolean("intermissionActive"))
+            val diagResp = JSONObject(req("GET", "/api/diagnostics").second)
+            assertTrue(diagResp.getBoolean("intermissionEnabled"))
+            assertTrue(diagResp.getBoolean("intermissionActive"))
+
+            // Pause toggle via /api/settings turns feature off cleanly
+            assertTrue(JSONObject(req("POST", "/api/settings", """{"intermissionEnabled":false}""").second).getBoolean("ok"))
+            assertFalse(prefs.intermissionEnabled)
+
+            // Export / import JSON includes intermission block
+            val exported = JSONObject(req("GET", "/api/config/export").second).getJSONObject("config")
+            assertEquals(IntermissionConfig.MIN_DELAY_SEC, exported.getJSONObject("intermission").getInt("delaySec"))
+            exported.getJSONObject("intermission").put("enabled", true).put("delaySec", 9).put("zone", "rear")
+            val imp = JSONObject(req("POST", "/api/config/import", JSONObject().put("config", exported).toString()).second)
+            assertTrue(imp.getBoolean("ok"))
+            assertTrue(prefs.intermissionEnabled)
+            assertEquals(9, prefs.intermissionDelaySec)
+            assertEquals("rear", prefs.intermissionZone)
+        } finally {
+            SyncService.intermissionActive.set(false)
+            SyncService.status.set(SyncService.Status.IDLE)
+        }
     }
 }
