@@ -54,6 +54,10 @@ object PrefClassifier {
         "night_end_min",
         "night_brightness_scale",
         "night_white_scale",
+        "intermission_enabled",
+        "intermission_delay_sec",
+        "intermission_brightness",
+        "intermission_zone",
         "active_preset",
         "custom_presets",
     )
@@ -117,6 +121,229 @@ object NightSchedule {
     fun formatTimeMinutes(min: Int): String {
         val c = min.coerceIn(0, 1439)
         return String.format(Locale.US, "%02d:%02d", c / 60, c % 60)
+    }
+}
+
+/** Automatic intermission ("Entracte") pause-lighting configuration. */
+data class IntermissionConfig(
+    val enabled: Boolean = false,
+    val delaySec: Int = DEFAULT_DELAY_SEC,
+    val brightness: Float = DEFAULT_BRIGHTNESS,
+    val zone: String = ZONE_REAR,
+) {
+    companion object {
+        const val MIN_DELAY_SEC = 3
+        const val MAX_DELAY_SEC = 60
+        const val DEFAULT_DELAY_SEC = 8
+        const val MIN_BRIGHTNESS = 0.10f
+        const val MAX_BRIGHTNESS = 0.80f
+        const val DEFAULT_BRIGHTNESS = 0.30f
+        const val ZONE_REAR = "rear"
+        const val ZONE_ALL = "all"
+
+        fun normalizeZone(raw: String?): String = when (raw?.trim()?.lowercase(Locale.US)) {
+            ZONE_ALL -> ZONE_ALL
+            else -> ZONE_REAR
+        }
+    }
+}
+
+/**
+ * Detects frozen Ambilight frames (e.g. a paused movie) by comparing against the last motion anchor
+ * and smoothly cross-fades selected lights (rear sofa wall by default) to a warm 2700K glow.
+ *
+ * Designed for single-thread hot-loop use inside [SyncService]:
+ * - Zero allocations when inactive (`blend == 0f` returns the input map reference untouched).
+ * - Zero per-frame allocations when active with `reuseOutput = true`.
+ * - Respects per-light `enabled = false` overrides and verbatim Hue light names.
+ */
+class IntermissionController(
+    private val nanoClock: () -> Long = System::nanoTime,
+) {
+    private val anchor = HashMap<Zone, FloatArray>()
+    private val reusableOut = HashMap<Int, FloatArray>()
+    private var hasFrame = false
+    private var lastMotionNs = 0L
+    private var lastReadAtNs = 0L
+    private var lastStepNs = Long.MIN_VALUE
+    private var rawBlend = 0f
+    private var smoothBlend = 0f
+
+    /** Current smoothstep blend factor in `[0, 1]`. */
+    val blend: Float get() = smoothBlend
+
+    /** True while intermission warm lighting is visibly engaged. */
+    val isActive: Boolean get() = smoothBlend > ACTIVE_THRESHOLD
+
+    /** Records a newly read TV Ambilight frame and resets the static timer whenever motion occurs. */
+    fun observeFrame(cols: Map<Zone, FloatArray>, nowNs: Long = nanoClock()) {
+        if (cols.isEmpty()) return
+        lastReadAtNs = nowNs
+        if (!hasFrame || !SyncDiagnostics.framesEqual(anchor, cols, STATIC_EPS)) {
+            copyIntoAnchor(cols)
+            lastMotionNs = nowNs
+            hasFrame = true
+        }
+    }
+
+    private fun copyIntoAnchor(cols: Map<Zone, FloatArray>) {
+        if (anchor.size != cols.size) {
+            anchor.clear()
+        } else {
+            val it = anchor.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next() !in cols) it.remove()
+            }
+        }
+        for ((zone, rgb) in cols) {
+            val dst = anchor.getOrPut(zone) { FloatArray(3) }
+            val r = rgb.getOrElse(0) { 0f }
+            val g = rgb.getOrElse(1) { 0f }
+            val b = rgb.getOrElse(2) { 0f }
+            dst[0] = if (r.isFinite()) r.coerceIn(0f, 1f) else 0f
+            dst[1] = if (g.isFinite()) g.coerceIn(0f, 1f) else 0f
+            dst[2] = if (b.isFinite()) b.coerceIn(0f, 1f) else 0f
+        }
+    }
+
+    /** Advances the smooth ramp-in / ramp-out state machine and returns the current blend factor. */
+    fun step(cfg: IntermissionConfig, nowNs: Long = nanoClock()): Float {
+        val dtMs = if (lastStepNs == Long.MIN_VALUE) {
+            0f
+        } else {
+            ((nowNs - lastStepNs) / 1_000_000f).let { if (it.isFinite()) it.coerceIn(0f, 1_000f) else 0f }
+        }
+        lastStepNs = nowNs
+
+        val delayNs = cfg.delaySec.coerceIn(IntermissionConfig.MIN_DELAY_SEC, IntermissionConfig.MAX_DELAY_SEC) * 1_000_000_000L
+        val freshRead = hasFrame && (nowNs - lastReadAtNs) <= STALE_READ_TIMEOUT_NS
+        val frozenLongEnough = freshRead && (nowNs - lastMotionNs) >= delayNs
+        val shouldLight = cfg.enabled && frozenLongEnough
+
+        rawBlend = if (shouldLight) {
+            (rawBlend + dtMs / FADE_IN_MS).coerceAtMost(1f)
+        } else {
+            (rawBlend - dtMs / FADE_OUT_MS).coerceAtLeast(0f)
+        }
+        smoothBlend = rawBlend * rawBlend * (3f - 2f * rawBlend)
+        return smoothBlend
+    }
+
+    /**
+     * Blends warm 2700K pause lighting onto eligible channels.
+     * Fast-path returns [channels] untouched when inactive (`blend == 0f`).
+     */
+    fun applyToChannels(
+        channels: Map<Int, FloatArray>,
+        channelPositions: Map<Int, LiveVisualizer.ChannelPos>,
+        channelNames: Map<Int, String>,
+        lightOverrides: Map<String, LightTuning>,
+        cfg: IntermissionConfig,
+        reuseOutput: Boolean = false,
+    ): Map<Int, FloatArray> {
+        val k = smoothBlend
+        if (k <= 0f || channels.isEmpty()) return channels
+
+        val rearOnly = IntermissionConfig.normalizeZone(cfg.zone) == IntermissionConfig.ZONE_REAR
+        val hasRear = rearOnly && channels.keys.any { cid -> (channelPositions[cid]?.y ?: 1f) < REAR_Y_THRESHOLD }
+
+        val bri = if (cfg.brightness.isFinite()) {
+            cfg.brightness.coerceIn(IntermissionConfig.MIN_BRIGHTNESS, IntermissionConfig.MAX_BRIGHTNESS)
+        } else {
+            IntermissionConfig.DEFAULT_BRIGHTNESS
+        }
+        val targetR = bri
+        val targetG = bri * WARM_G
+        val targetB = bri * WARM_B
+
+        val out = if (reuseOutput) {
+            if (reusableOut.size != channels.size) reusableOut.clear()
+            reusableOut
+        } else {
+            HashMap(channels.size)
+        }
+
+        for ((cid, rgb) in channels) {
+            val r0 = rgb.getOrElse(0) { 0f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            val g0 = rgb.getOrElse(1) { 0f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            val b0 = rgb.getOrElse(2) { 0f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+
+            val name = channelNames[cid]
+            val disabled = name != null && lightOverrides[name]?.enabled == false
+            val isRear = (channelPositions[cid]?.y ?: 1f) < REAR_Y_THRESHOLD
+            val selected = !disabled && (!hasRear || isRear)
+
+            val outR = if (selected) (r0 + (targetR - r0) * k).coerceIn(0f, 1f) else r0
+            val outG = if (selected) (g0 + (targetG - g0) * k).coerceIn(0f, 1f) else g0
+            val outB = if (selected) (b0 + (targetB - b0) * k).coerceIn(0f, 1f) else b0
+
+            if (reuseOutput) {
+                val dst = out.getOrPut(cid) { FloatArray(3) }
+                dst[0] = outR; dst[1] = outG; dst[2] = outB
+            } else {
+                out[cid] = floatArrayOf(outR, outG, outB)
+            }
+        }
+        return out
+    }
+
+    /** Applies intermission warm lighting to a REST gradient strip when eligible. */
+    fun applyToGradientLight(
+        enabled: Boolean,
+        points: List<FloatArray>,
+        isRearLight: Boolean,
+        hasAnyRearLight: Boolean,
+        cfg: IntermissionConfig,
+    ): Pair<Boolean, List<FloatArray>> {
+        val k = smoothBlend
+        if (k <= 0f || !enabled || points.isEmpty()) return enabled to points
+        val rearOnly = IntermissionConfig.normalizeZone(cfg.zone) == IntermissionConfig.ZONE_REAR
+        if (rearOnly && hasAnyRearLight && !isRearLight) return enabled to points
+
+        val bri = if (cfg.brightness.isFinite()) {
+            cfg.brightness.coerceIn(IntermissionConfig.MIN_BRIGHTNESS, IntermissionConfig.MAX_BRIGHTNESS)
+        } else {
+            IntermissionConfig.DEFAULT_BRIGHTNESS
+        }
+        val targetR = bri
+        val targetG = bri * WARM_G
+        val targetB = bri * WARM_B
+
+        val blended = points.map { rgb ->
+            val r0 = rgb.getOrElse(0) { 0f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            val g0 = rgb.getOrElse(1) { 0f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            val b0 = rgb.getOrElse(2) { 0f }.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            floatArrayOf(
+                (r0 + (targetR - r0) * k).coerceIn(0f, 1f),
+                (g0 + (targetG - g0) * k).coerceIn(0f, 1f),
+                (b0 + (targetB - b0) * k).coerceIn(0f, 1f),
+            )
+        }
+        return true to blended
+    }
+
+    fun reset() {
+        anchor.clear()
+        reusableOut.clear()
+        hasFrame = false
+        lastMotionNs = 0L
+        lastReadAtNs = 0L
+        lastStepNs = Long.MIN_VALUE
+        rawBlend = 0f
+        smoothBlend = 0f
+    }
+
+    companion object {
+        /** Tolerance against minor compression/dithering jitter (~4/255) on paused video frames. */
+        const val STATIC_EPS = 0.015f
+        /** Hue `y` coordinate below which a channel is considered part of the rear/sofa zone. */
+        const val REAR_Y_THRESHOLD = 0.25f
+        const val FADE_IN_MS = 1_500f
+        const val FADE_OUT_MS = 500f
+        const val STALE_READ_TIMEOUT_NS = 2_500_000_000L
+        private const val ACTIVE_THRESHOLD = 0.01f
+        private const val WARM_G = 0.72f
+        private const val WARM_B = 0.42f
     }
 }
 
@@ -599,6 +826,12 @@ object ConfigCodec {
             .put("brightnessScale", prefs.nightBrightnessScale.toDouble())
             .put("whiteScale", prefs.nightWhiteScale.toDouble())
 
+        val intermission = JSONObject()
+            .put("enabled", prefs.intermissionEnabled)
+            .put("delaySec", prefs.intermissionDelaySec)
+            .put("brightness", prefs.intermissionBrightness.toDouble())
+            .put("zone", prefs.intermissionZone)
+
         return JSONObject()
             .put("schemaVersion", SCHEMA_VERSION)
             .put("mode", prefs.mode)
@@ -618,6 +851,7 @@ object ConfigCodec {
             .put("flipBottom", prefs.flipBottom)
             .put("tvWidthCm", if (prefs.tvWidthAuto) 0 else prefs.tvWidthCm)
             .put("night", night)
+            .put("intermission", intermission)
             .put("lights", LightControl.sanitizeLightsJson(prefs.lights))
             .put("customPresets", customObj)
     }
@@ -737,6 +971,27 @@ object ConfigCodec {
             }
             finiteDouble(n, "whiteScale")?.let { d ->
                 add("night.whiteScale") { prefs.nightWhiteScale = d.toFloat().coerceIn(0f, 1f) }
+            }
+        }
+        j.optJSONObject("intermission")?.let { im ->
+            boolVal(im, "enabled")?.let { b ->
+                add("intermission.enabled") { prefs.intermissionEnabled = b }
+            }
+            finiteDouble(im, "delaySec")?.let { d ->
+                add("intermission.delaySec") {
+                    prefs.intermissionDelaySec = d.roundToInt().coerceIn(IntermissionConfig.MIN_DELAY_SEC, IntermissionConfig.MAX_DELAY_SEC)
+                }
+            }
+            finiteDouble(im, "brightness")?.let { d ->
+                add("intermission.brightness") {
+                    prefs.intermissionBrightness = d.toFloat().coerceIn(IntermissionConfig.MIN_BRIGHTNESS, IntermissionConfig.MAX_BRIGHTNESS)
+                }
+            }
+            if (im.has("zone") && !im.isNull("zone")) {
+                val z = im.opt("zone") as? String
+                if (z != null && z.trim().lowercase(Locale.US) in setOf(IntermissionConfig.ZONE_REAR, IntermissionConfig.ZONE_ALL)) {
+                    add("intermission.zone") { prefs.intermissionZone = IntermissionConfig.normalizeZone(z) }
+                }
             }
         }
         j.optJSONObject("lights")?.let { rawLights ->

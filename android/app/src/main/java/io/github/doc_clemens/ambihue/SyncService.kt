@@ -194,6 +194,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     errorBackoffMs = ERROR_BACKOFF_MIN_MS
                     localTvRefusedSinceNs = 0L
                     lastError.set("")
+                    intermissionActive.set(false)
                     status.set(Status.IDLE)
                     waitWhileIdle()
                     continue
@@ -379,6 +380,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         if (!running.get() || sessionDirty.get() || prefs.areaId != area.id || prefs.mode == "off" || !screenOn.get()) return
         val smoother = Smoother()
         val pointSmoother = Smoother()
+        val intermission = IntermissionController()
         out.start()
         lastError.set("")
         status.set(Status.SYNCING)
@@ -475,11 +477,13 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             var flipRight = prefs.flipRight
             var flipBottom = prefs.flipBottom
             var nightConfig = prefs.nightConfig
+            var intermissionConfig = prefs.intermissionConfig
             var lightsCfg = prefs.lights
             var lightOverrides = LightControl.parse(lightsCfg)
             var cachedMinuteOfDay = if (nightConfig.enabled) NightSchedule.currentMinutesOfDay() else 0
             var lastMinuteCheckNs = System.nanoTime()
             var mode = prefs.mode
+            var lastObservedCols: Map<Zone, FloatArray>? = null
 
             var frames = 0
             var tStatNs = System.nanoTime()
@@ -504,6 +508,7 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     flipRight = prefs.flipRight
                     flipBottom = prefs.flipBottom
                     nightConfig = prefs.nightConfig
+                    intermissionConfig = prefs.intermissionConfig
                     lightsCfg = prefs.lights
                     lightOverrides = LightControl.parse(lightsCfg)
                     if (nightConfig.enabled) {
@@ -521,6 +526,12 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     wakeup.await(20)
                     continue
                 }
+                if (cols !== lastObservedCols) {
+                    lastObservedCols = cols
+                    intermission.observeFrame(cols, t0Ns)
+                }
+                intermission.step(intermissionConfig, t0Ns)
+                intermissionActive.set(intermission.isActive)
                 if (nightConfig.enabled && t0Ns - lastMinuteCheckNs >= 1_000_000_000L) {
                     cachedMinuteOfDay = NightSchedule.currentMinutesOfDay()
                     lastMinuteCheckNs = t0Ns
@@ -549,12 +560,21 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                     preserveHue,
                     reuseOutput = true,
                 )
+                val positions = channelPositionsRef.get()
                 val controlled = LightControl.applyToChannels(smoothed, names, lightOverrides)
-                val finalStream = liveVisualizer.applyIdentifyOverlay(controlled, names, t0Ns)
+                val withIntermission = intermission.applyToChannels(
+                    controlled,
+                    positions,
+                    names,
+                    lightOverrides,
+                    intermissionConfig,
+                    reuseOutput = true,
+                )
+                val finalStream = liveVisualizer.applyIdentifyOverlay(withIntermission, names, t0Ns)
                 out.sendStream(finalStream)
                 diagnostics.recordSend()
                 if (liveVisualizer.shouldPublish(t0Ns)) {
-                    liveVisualizer.update(cols, channelPositionsRef.get(), finalStream, names, flipRight, flipBottom, t0Ns)
+                    liveVisualizer.update(cols, positions, finalStream, names, flipRight, flipBottom, t0Ns)
                 }
                 if (out.gradients.isNotEmpty() && (lastGradientComputeNs == 0L || t0Ns - lastGradientComputeNs >= gradientIntervalNs)) {
                     lastGradientComputeNs = t0Ns
@@ -571,13 +591,18 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
                         preserveHue,
                         reuseOutput = true,
                     )
+                    val hasAnyRearLight = positions.values.any { it.y < IntermissionController.REAR_Y_THRESHOLD }
                     val byLight = HashMap<String, Array<FloatArray>>()
                     for ((id, c) in pc) { val (n, i) = pm.second[id] ?: continue; byLight.getOrPut(n) { Array(5) { FloatArray(3) } }[i] = c.copyOf() }
                     out.sendPoints(
                         byLight.mapValues { (n, v) ->
                             val ordered = if (lightsCfg.optJSONObject(n)?.optBoolean("reverse") == true) v.reversed() else v.toList()
                             val (en, pts) = LightControl.applyToGradientLight(n, ordered, lightOverrides)
-                            liveVisualizer.applyIdentifyToGradient(n, en, pts, t0Ns)
+                            val isRear = names.entries.any { (cid, cname) ->
+                                cname == n && (positions[cid]?.y ?: 1f) < IntermissionController.REAR_Y_THRESHOLD
+                            }
+                            val (imEn, imPts) = intermission.applyToGradientLight(en, pts, isRear, hasAnyRearLight, intermissionConfig)
+                            liveVisualizer.applyIdentifyToGradient(n, imEn, imPts, t0Ns)
                         }
                     )
                 }
@@ -598,6 +623,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
             runCatching { layoutWatcher.join(500) }
             runCatching { reader.join(500) }
             out.stop()
+            intermission.reset()
+            intermissionActive.set(false)
             liveVisualizer.clear()
             diagnostics.recordSessionStop()
             fps.set(0f)
@@ -619,6 +646,8 @@ class SyncService : Service(), SharedPreferences.OnSharedPreferenceChangeListene
         val fps = AtomicReference(0f)
         /** REST updates per second per gradient strip */
         val restRate = AtomicReference(0f)
+        /** True while intermission ("Mode Entracte") pause lighting is visibly engaged. */
+        val intermissionActive = AtomicBoolean(false)
         /** Gradient REST updates: ~3/s per strip, low enough to leave the Zigbee network room for the stream. */
         const val REST_INTERVAL_MS = 330L
         private const val ERROR_BACKOFF_MIN_MS = 2_000L

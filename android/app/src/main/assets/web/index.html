@@ -119,8 +119,10 @@ input[type=range]{width:100%;accent-color:var(--accent);margin-top:6px}
 .status{display:flex;align-items:center;gap:10px;font-weight:600;min-width:0}
 .status i{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
 .status.ok i{background:var(--ok);box-shadow:0 0 0 6px color-mix(in srgb,var(--ok) 25%,transparent)}
+.status.warm i{background:var(--warm);box-shadow:0 0 0 6px color-mix(in srgb,var(--warm) 26%,transparent)}
 .status.wait i{background:var(--warn)}
 .status.err i{background:var(--err)}
+.quick-title{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
 .hero{display:flex;justify-content:center;margin:10px 0 6px}
 .spinner{width:22px;height:22px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .9s linear infinite;display:inline-block;vertical-align:middle}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -143,6 +145,7 @@ details.sub-det .det-body{padding-bottom:2px}
 .center{text-align:center}
 .tag{display:inline-block;font-size:12.5px;color:var(--muted);background:var(--field);border-radius:8px;padding:2px 8px;margin:4px 4px 0 0}
 .tag.ok{color:#fff;background:var(--ok)}
+.tag.warm{color:var(--accent-ink);background:var(--warm)}
 .fb{font-size:13.5px;min-height:1.2em;margin-top:8px;color:var(--muted)}
 .fb.ok{color:var(--ok)}
 .fb.err{color:var(--err)}
@@ -1640,7 +1643,8 @@ function renderLiveVisualizer(resp) {
     if (isActive) {
       const base = T(`${groups.length} lampe(s) · ${channels.length} canal(aux) Hue en direct`, `${groups.length} light(s) · ${channels.length} live Hue channel(s)`);
       const note = hasDepthLight ? T(" · cercle pointillé = éloigné du mur TV", " · dashed ring = away from TV wall") : "";
-      meta.textContent = base + note;
+      const imNote = resp && resp.intermissionActive ? T(" · Entracte actif", " · Intermission active") : "";
+      meta.textContent = base + note + imNote;
     } else if (resp && resp.status === "WAITING") {
       meta.textContent = T("En attente d'Ambilight sur le téléviseur…", "Waiting for Ambilight on the TV…");
     } else if (resp && resp.status === "ERROR") {
@@ -1723,7 +1727,7 @@ function renderLightsPanel(names) {
         el("button", { type: "button", class: "btn soft xs", id: `lg-id-${idx}` }, T("Identifier", "Identify")),
         el("span", { class: "muted", id: `lg-v-${idx}`, style: { fontVariantNumeric: "tabular-nums" } }, enabled ? gainPct + " %" : T("Off", "Off")),
         el("label", { class: "switch" },
-          el("input", { id: `lg-en-${idx}`, type: "checkbox", checked: enabled, "aria-label": `${T("Activer", "Enable")} ${name}` }),
+          el("input", { id: `lg-en-${idx}`, type: "checkbox", role: "switch", checked: enabled, "aria-label": `${T("Activer", "Enable")} ${name}` }),
           el("span"),
         ),
       ),
@@ -1774,6 +1778,52 @@ function updateNightBadge() {
   }
 }
 
+function updateIntermissionUI() {
+  const enabled = !!S.intermissionEnabled;
+  const activeNow = !!S.intermissionActive && S.status === "SYNCING";
+  const delaySec = Math.round(Number(S.intermissionDelaySec ?? 8));
+  const briPct = Math.round(Number(S.intermissionBrightness ?? 0.3) * 100);
+  const zone = S.intermissionZone === "all" ? "all" : "rear";
+  const zoneLbl = zone === "all" ? T("tout le salon", "all lights") : T("arrière canapé", "rear sofa");
+
+  const badgeCls = activeNow ? "tag warm" : (enabled ? "tag ok" : "tag");
+  const badgeTxt = activeNow
+    ? T("En cours", "Lit now")
+    : (enabled ? T("Actif", "Active") : T("En pause", "Paused"));
+
+  const badge = document.getElementById("intermission-badge");
+  if (badge) { badge.className = badgeCls; badge.textContent = badgeTxt; }
+  const homeBadge = document.getElementById("intermission-home-badge");
+  if (homeBadge) { homeBadge.className = badgeCls; homeBadge.textContent = badgeTxt; }
+
+  const sub = document.getElementById("intermission-sub");
+  if (sub) {
+    sub.textContent = activeNow
+      ? T(`Éclairage pause actif (${briPct} % · ${zoneLbl})`, `Pause lighting active (${briPct}% · ${zoneLbl})`)
+      : enabled
+        ? T(`Après ${delaySec} s d'image fixe · ${briPct} % (${zoneLbl})`, `After ${delaySec}s frozen · ${briPct}% (${zoneLbl})`)
+        : T("En pause — ne réagit pas aux images fixes", "Paused — ignores frozen pictures");
+  }
+
+  const btn = document.getElementById("btnIntermission");
+  if (btn) {
+    btn.textContent = enabled ? T("Pause", "Pause") : T("Activer", "Enable");
+    btn.className = enabled ? "btn soft sm" : "btn sm";
+    btn.setAttribute("aria-pressed", enabled ? "true" : "false");
+    btn.setAttribute("aria-label", enabled
+      ? T("Mettre en pause le mode Entracte", "Pause intermission mode")
+      : T("Activer le mode Entracte", "Enable intermission mode"));
+  }
+
+  const chk = document.getElementById("intermissionEnabled");
+  if (chk) chk.checked = enabled;
+  document.querySelectorAll("#intermissionZone button").forEach(b => {
+    const on = b.dataset.v === zone;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
 function updatePauseButton() {
   const btn = document.getElementById("btnPause");
   if (!btn) return;
@@ -1809,6 +1859,7 @@ function syncTuningControlsFromState() {
   const nEnd = document.getElementById("nightEnd");
   if (nEnd && S.nightEnd) nEnd.value = S.nightEnd;
   updateNightBadge();
+  updateIntermissionUI();
   updatePauseButton();
   updateCurve();
   const chips = document.getElementById("preset-chips");
@@ -1853,7 +1904,7 @@ function switchRow(id, labelText, helpText, checked, tipText = "") {
       el("small", null, helpText),
     ),
     el("label", { class: "switch" },
-      el("input", { id, type: "checkbox", checked }),
+      el("input", { id, type: "checkbox", role: "switch", checked }),
       el("span"),
     ),
   );
@@ -2146,6 +2197,21 @@ const screens = {
             S.mode === "off" ? T("Reprendre", "Resume") : T("Pause", "Pause")),
         ),
         el("p", { id: "sub", style: { margin: "8px 0 0", fontSize: "14.5px" } }),
+        el("div", { class: "row", style: { marginTop: "12px", paddingBottom: "0" } },
+          el("div", { class: "grow" },
+            el("div", { class: "quick-title" },
+              el("span", null, T("Mode Entracte", "Intermission mode")),
+              el("span", { id: "intermission-home-badge", class: "tag", style: { margin: "0" } }),
+            ),
+            el("small", { id: "intermission-sub" }, "…"),
+          ),
+          el("button", {
+            type: "button",
+            class: S.intermissionEnabled ? "btn soft sm" : "btn sm",
+            id: "btnIntermission",
+            "aria-pressed": S.intermissionEnabled ? "true" : "false",
+          }, S.intermissionEnabled ? T("Pause", "Pause") : T("Activer", "Enable")),
+        ),
       ),
 
       el("h2", null, T("Salon 2.5D en direct", "Live 2.5D room")),
@@ -2256,6 +2322,29 @@ const screens = {
           ),
           sliderNode("nightBrightnessScale", S.nightBrightnessScale ?? 0.6),
           sliderNode("nightWhiteScale", S.nightWhiteScale ?? 0.5),
+        ),
+      ),
+
+      el("details", null,
+        el("summary", null, T("Mode Entracte (pause film)", "Intermission mode (movie pause)"), " ", el("span", { id: "intermission-badge", class: "tag", style: { marginLeft: "6px" } })),
+        el("div", { class: "det-body" },
+          switchRow("intermissionEnabled", T("Activer le mode Entracte", "Enable intermission mode"),
+            T("Allume doucement un blanc chaud si l'image reste figée (pause)", "Gently brings up warm white light when the picture stays frozen"),
+            !!S.intermissionEnabled,
+            T("Détecte automatiquement lorsqu'un film est mis en pause (image fixe) et éclaire doucement le salon en blanc chaud. Vous pouvez aussi le mettre en pause en un clic depuis l'onglet Accueil.",
+              "Automatically detects a paused movie (frozen picture) and brings up a soft warm glow. You can also pause or enable it in one tap from the Home tab.")),
+          sliderNode("intermissionDelaySec", S.intermissionDelaySec ?? 8),
+          sliderNode("intermissionBrightness", S.intermissionBrightness ?? 0.3),
+          el("div", { class: "row", style: { display: "block" } },
+            el("span", { class: "field-lbl" }, T("Zone éclairée pendant la pause", "Lights used during pause")),
+            el("div", { class: "seg", id: "intermissionZone", role: "group", "aria-label": T("Zone éclairée pendant la pause", "Lights used during pause") },
+              [["rear", T("Arrière canapé", "Rear sofa")], ["all", T("Toutes les lampes", "All lights")]].map(([v, label]) =>
+                el("button", { type: "button", "data-v": v, class: (S.intermissionZone || "rear") === v ? "on" : "", "aria-pressed": (S.intermissionZone || "rear") === v ? "true" : "false" }, label)),
+            ),
+            el("small", { style: { marginTop: "6px" } },
+              T("« Arrière canapé » éclaire uniquement les lampes éloignées de la TV (ou toutes si aucune n'est à l'arrière).",
+                "“Rear sofa” lights only lamps away from the TV wall (or all lights if none are behind).")),
+          ),
         ),
       ),
 
@@ -2452,6 +2541,34 @@ const screens = {
       updatePauseButton();
     });
 
+    const setIntermissionEnabled = async enabled => {
+      S.intermissionEnabled = !!enabled;
+      if (!S.intermissionEnabled) S.intermissionActive = false;
+      updateIntermissionUI();
+      const st = document.getElementById("st"), sub = document.getElementById("sub");
+      if (st && sub) {
+        const [cls, txt, s2] = statusText();
+        st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
+      }
+      await api("settings", { intermissionEnabled: S.intermissionEnabled }).catch(() => {});
+      await refresh().catch(() => {});
+      updateIntermissionUI();
+      if (st && sub) {
+        const [cls, txt, s2] = statusText();
+        st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
+      }
+    };
+    on("btnIntermission", "click", () => setIntermissionEnabled(!S.intermissionEnabled));
+    on("intermissionEnabled", "change", e => setIntermissionEnabled(e.target.checked));
+    document.querySelectorAll("#intermissionZone button").forEach(b => b.addEventListener("click", async () => {
+      const zone = b.dataset.v === "all" ? "all" : "rear";
+      S.intermissionZone = zone;
+      updateIntermissionUI();
+      await api("settings", { intermissionZone: zone }).catch(() => {});
+      await refresh().catch(() => {});
+      updateIntermissionUI();
+    }));
+
     bindPresetChips();
     on("presetSave", "click", async () => {
       const inp = document.getElementById("presetName");
@@ -2499,6 +2616,7 @@ const screens = {
       scheduleCurveUpdate();
     });
     updateNightBadge();
+    updateIntermissionUI();
     updateCurve();
 
     let lightsLoaded = false;
@@ -2737,6 +2855,7 @@ const screens = {
         const [cls, txt, s2] = statusText();
         st.className = "status " + cls; st.querySelector("span").textContent = txt; sub.textContent = s2;
         updateNightBadge();
+        updateIntermissionUI();
         updatePauseButton();
         scheduleCurveUpdate();
       } finally {
@@ -2759,8 +2878,13 @@ const screens = {
 function statusText() {
   if (S.mode === "off") return ["", T("Désactivé", "Turned off"), T("Hue n'est pas contrôlé par la TV.", "Hue is not controlled by the TV.")];
   switch (S.status) {
-    case "SYNCING": return ["ok", T("Actif – Hue suit l'Ambilight", "Active – Hue follows Ambilight"),
-      S.restRate > 0 ? `${T("Bandeau LED", "Lightstrip")}: ${S.restRate.toFixed(1).replace(".", T(",", "."))} ${T("mises à jour/s (5 points)", "updates/s (5 colour points)")}` : `${Math.round(S.fps || 0)} ${T("images/s", "updates/s")}`];
+    case "SYNCING":
+      if (S.intermissionActive) {
+        return ["warm", T("Entracte – éclairage pause", "Intermission – pause lighting"),
+          T("Image fixe détectée — reprend dès que la lecture repart.", "Frozen picture detected — resumes as soon as playback restarts.")];
+      }
+      return ["ok", T("Actif – Hue suit l'Ambilight", "Active – Hue follows Ambilight"),
+        S.restRate > 0 ? `${T("Bandeau LED", "Lightstrip")}: ${S.restRate.toFixed(1).replace(".", T(",", "."))} ${T("mises à jour/s (5 points)", "updates/s (5 colour points)")}` : `${Math.round(S.fps || 0)} ${T("images/s", "updates/s")}`];
     case "WAITING": return ["wait", T("En attente d'Ambilight", "Waiting for Ambilight"), T("Activez l'Ambilight avec la télécommande.", "Switch Ambilight on with the remote.")];
     case "ERROR": return ["err", T("Problème", "Problem"), S.error || ""];
     default: return ["", T("Prêt", "Ready"), S.mode === "always" ? T("En attente du téléviseur …", "Waiting for the TV …") : ""];
@@ -2801,6 +2925,12 @@ const SLIDERS = {
   nightWhiteScale:      { label: () => T("Luminosité nuit (blanc)", "Night white brightness"),   min: 0,   max: 100,  step: 5,   scale: 100, fmt: v => Math.round(v) + " %",
     tip: () => T("Multiplicateur appliqué aux blancs et gris en mode nuit, pour éviter tout éblouissement tard le soir.",
       "Multiplier applied to whites and greys during night mode to prevent late-night glare.") },
+  intermissionDelaySec: { label: () => T("Délai d'image fixe", "Frozen frame delay"),            min: 3,   max: 60,   step: 1,   scale: 1,   fmt: v => Math.round(v) + " s",
+    tip: () => T("Temps pendant lequel l'image doit rester totalement immobile (film en pause) avant que l'éclairage d'entracte ne s'allume doucement.",
+      "How long the picture must stay completely frozen (paused movie) before intermission lighting gently fades in.") },
+  intermissionBrightness: { label: () => T("Luminosité pause (2700K)", "Pause brightness (2700K)"), min: 10, max: 80, step: 5, scale: 100, fmt: v => Math.round(v) + " %",
+    tip: () => T("Intensité du blanc chaud tamisé (2700K) pendant une pause. Repart instantanément vers l'Ambilight dès que la lecture reprend.",
+      "Intensity of the warm 2700K pause glow. Smoothly fades back to live Ambilight as soon as playback resumes.") },
 };
 
 function sliderNode(key, rawVal) {
@@ -2831,6 +2961,7 @@ function bindSliders() {
       const apiVal = c.scale === 1 ? uiVal : uiVal / c.scale;
       S[r.id] = apiVal;
       document.getElementById(r.id + "-v").textContent = c.fmt(uiVal);
+      if (r.id === "intermissionDelaySec" || r.id === "intermissionBrightness") updateIntermissionUI();
       scheduleCurveUpdate();
       if (!timersById[r.id]) activeSliderWrites++;
       else clearTimeout(timersById[r.id]);
@@ -2842,6 +2973,7 @@ function bindSliders() {
           const chips = document.getElementById("preset-chips");
           if (chips) { chips.replaceChildren(...presetChipsNodes()); bindPresetChips(); }
           updateNightBadge();
+          updateIntermissionUI();
           scheduleCurveUpdate();
         } finally {
           activeSliderWrites = Math.max(0, activeSliderWrites - 1);

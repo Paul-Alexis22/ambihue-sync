@@ -33,6 +33,10 @@ class TuningUnitTest {
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("min_brightness"))
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("preserve_hue"))
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("night_enabled"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("intermission_enabled"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("intermission_delay_sec"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("intermission_brightness"))
+        assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("intermission_zone"))
         assertEquals(PrefImpact.WAKE_ONLY, PrefClassifier.classify("active_preset"))
         assertEquals(PrefImpact.NONE, PrefClassifier.classify("web_token"))
         assertEquals(PrefImpact.NONE, PrefClassifier.classify("unknown_key"))
@@ -649,5 +653,197 @@ class TuningUnitTest {
         prefs.resetTvPairing()
         assertNull(prefs.tvUser)
         assertFalse(prefs.tvPaired)
+    }
+
+    // ---------------------------------------------------------------- IntermissionController ("Mode Entracte")
+    @Test
+    fun intermissionDetectsFrozenFrameIgnoresSlowFadesAndTogglesSmoothly() {
+        var nowNs = 1_000_000_000L
+        val ctrl = IntermissionController { nowNs }
+        val cfg = IntermissionConfig(enabled = true, delaySec = 5, brightness = 0.40f, zone = IntermissionConfig.ZONE_REAR)
+        val pausedFrame = mapOf(("left" to 0) to floatArrayOf(0.20f, 0.10f, 0.30f), ("right" to 0) to floatArrayOf(0.10f, 0.25f, 0.15f))
+        val positions = mapOf(
+            0 to LiveVisualizer.ChannelPos(x = -0.3f, y = 0.95f, z = 0.6f), // TV wall
+            1 to LiveVisualizer.ChannelPos(x = 0.3f, y = 0.95f, z = 0.6f),  // TV wall (trailing space)
+            2 to LiveVisualizer.ChannelPos(x = -0.3f, y = -0.95f, z = 0.6f), // Rear sofa
+            3 to LiveVisualizer.ChannelPos(x = 0.3f, y = -0.95f, z = 0.6f),  // Rear sofa (disabled)
+        )
+        val names = mapOf(
+            0 to "Mur TV amp Gauche",
+            1 to trailingLight,
+            2 to "Mur canapé Amp Gauche",
+            3 to "Mur canapé Amp Droite",
+        )
+        val overrides = mapOf("Mur canapé Amp Droite" to LightTuning(enabled = false, gain = 1f))
+        val baseChannels = mapOf(
+            0 to floatArrayOf(0.05f, 0.10f, 0.20f),
+            1 to floatArrayOf(0.05f, 0.10f, 0.20f),
+            2 to floatArrayOf(0.02f, 0.04f, 0.06f),
+            3 to floatArrayOf(0.00f, 0.00f, 0.00f),
+        )
+
+        // Initial frame & idle fast-path returns exact reference (zero allocation)
+        ctrl.observeFrame(pausedFrame, nowNs)
+        assertEquals(0f, ctrl.step(cfg, nowNs), eps)
+        assertFalse(ctrl.isActive)
+        assertSame(baseChannels, ctrl.applyToChannels(baseChannels, positions, names, overrides, cfg, reuseOutput = true))
+
+        // Slow cumulative fade (0.005/step across 6 seconds) must NOT falsely trigger intermission
+        var fadeLevel = 0.20f
+        repeat(12) {
+            nowNs += 500_000_000L
+            fadeLevel += 0.005f
+            val slowFrame = mapOf(("left" to 0) to floatArrayOf(fadeLevel, 0.10f, 0.30f), ("right" to 0) to floatArrayOf(0.10f, 0.25f, 0.15f))
+            ctrl.observeFrame(slowFrame, nowNs)
+            assertEquals(0f, ctrl.step(cfg, nowNs), eps)
+            assertFalse(ctrl.isActive)
+        }
+
+        // Now freeze picture with minor +/-0.004 compression jitter (< STATIC_EPS) for 5s
+        ctrl.observeFrame(pausedFrame, nowNs)
+        ctrl.step(cfg, nowNs)
+        repeat(10) { i ->
+            nowNs += 500_000_000L
+            val jitter = if (i % 2 == 0) 0.004f else -0.004f
+            val jittered = mapOf(
+                ("left" to 0) to floatArrayOf(0.20f + jitter, 0.10f, 0.30f),
+                ("right" to 0) to floatArrayOf(0.10f, 0.25f - jitter, 0.15f),
+            )
+            ctrl.observeFrame(jittered, nowNs)
+            ctrl.step(cfg, nowNs)
+        }
+        // Delay just reached (5.0s); advance 1.5s to complete smooth ramp-in
+        repeat(3) {
+            nowNs += 500_000_000L
+            ctrl.observeFrame(pausedFrame, nowNs)
+            ctrl.step(cfg, nowNs)
+        }
+        assertEquals(1f, ctrl.blend, eps)
+        assertTrue(ctrl.isActive)
+
+        // Rear-only mode lights channel 2 (rear enabled), keeps TV wall (0, 1) untouched, keeps disabled rear (3) off
+        val out1 = ctrl.applyToChannels(baseChannels, positions, names, overrides, cfg, reuseOutput = true)
+        assertEquals(0.05f, out1[0]!![0], eps)
+        assertEquals(0.20f, out1[1]!![2], eps)
+        assertEquals(0.40f, out1[2]!![0], eps)
+        assertEquals(0.40f * 0.72f, out1[2]!![1], eps)
+        assertEquals(0.40f * 0.42f, out1[2]!![2], eps)
+        assertEquals(0.00f, out1[3]!![0], eps)
+
+        // Reuse output returns same map & array instances on consecutive ticks (zero hot-loop allocation)
+        val out2 = ctrl.applyToChannels(baseChannels, positions, names, overrides, cfg, reuseOutput = true)
+        assertSame(out1, out2)
+        assertSame(out1[2], out2[2])
+
+        // All-lights mode lights TV wall (0, 1) + enabled rear (2), while still keeping disabled (3) off
+        val outAll = ctrl.applyToChannels(baseChannels, positions, names, overrides, cfg.copy(zone = IntermissionConfig.ZONE_ALL))
+        assertEquals(0.40f, outAll[0]!![0], eps)
+        assertEquals(0.40f, outAll[1]!![0], eps)
+        assertEquals(0.40f, outAll[2]!![0], eps)
+        assertEquals(0.00f, outAll[3]!![0], eps)
+
+        // Toggling intermission OFF (pause button) smoothly ramps back to 0 within 500 ms
+        val pausedCfg = cfg.copy(enabled = false)
+        nowNs += 250_000_000L
+        ctrl.observeFrame(pausedFrame, nowNs)
+        val midBlend = ctrl.step(pausedCfg, nowNs)
+        assertTrue("expected smooth mid-fade, got $midBlend", midBlend > 0.1f && midBlend < 0.9f)
+        nowNs += 300_000_000L
+        ctrl.observeFrame(pausedFrame, nowNs)
+        assertEquals(0f, ctrl.step(pausedCfg, nowNs), eps)
+        assertFalse(ctrl.isActive)
+
+        // Stale reads (> 2.5s without fresh frame) never trigger intermission
+        nowNs += 3_000_000_000L
+        assertEquals(0f, ctrl.step(cfg, nowNs), eps)
+        assertFalse(ctrl.isActive)
+
+        // Playback resuming after intermission fades out quickly
+        ctrl.observeFrame(pausedFrame, nowNs)
+        ctrl.step(cfg, nowNs)
+        repeat(13) {
+            nowNs += 500_000_000L
+            ctrl.observeFrame(pausedFrame, nowNs)
+            ctrl.step(cfg, nowNs)
+        }
+        assertTrue(ctrl.isActive)
+        val movingFrame = mapOf(("left" to 0) to floatArrayOf(0.85f, 0.20f, 0.10f), ("right" to 0) to floatArrayOf(0.10f, 0.80f, 0.40f))
+        nowNs += 500_000_000L
+        ctrl.observeFrame(movingFrame, nowNs)
+        assertEquals(0f, ctrl.step(cfg, nowNs), eps)
+        assertFalse(ctrl.isActive)
+    }
+
+    @Test
+    fun intermissionFallsBackToAllWhenNoRearLightsAndBlendsGradientStrips() {
+        var nowNs = 1_000_000_000L
+        val ctrl = IntermissionController { nowNs }
+        val cfg = IntermissionConfig(enabled = true, delaySec = 3, brightness = 0.50f, zone = IntermissionConfig.ZONE_REAR)
+        val frame = mapOf(("top" to 0) to floatArrayOf(0.1f, 0.1f, 0.1f))
+        ctrl.observeFrame(frame, nowNs)
+        ctrl.step(cfg, nowNs)
+        repeat(10) {
+            nowNs += 500_000_000L
+            ctrl.observeFrame(frame, nowNs)
+            ctrl.step(cfg, nowNs)
+        }
+        assertEquals(1f, ctrl.blend, eps)
+
+        // Only front TV-wall channels exist -> rear mode gracefully falls back to illuminating them
+        val frontOnlyPos = mapOf(0 to LiveVisualizer.ChannelPos(-0.8f, 1f, 0f))
+        val out = ctrl.applyToChannels(mapOf(0 to floatArrayOf(0f, 0f, 0f)), frontOnlyPos, mapOf(0 to "Play L"), emptyMap(), cfg)
+        assertEquals(0.50f, out[0]!![0], eps)
+        assertEquals(0.50f * 0.72f, out[0]!![1], eps)
+
+        // Gradient strip behind TV stays untouched when rear lights exist in rear mode, and blends in all mode
+        val pts = listOf(floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, 1f))
+        val (en1, p1) = ctrl.applyToGradientLight(enabled = true, points = pts, isRearLight = false, hasAnyRearLight = true, cfg = cfg)
+        assertTrue(en1)
+        assertSame(pts, p1)
+
+        val (en2, p2) = ctrl.applyToGradientLight(enabled = true, points = pts, isRearLight = false, hasAnyRearLight = true, cfg = cfg.copy(zone = IntermissionConfig.ZONE_ALL))
+        assertTrue(en2)
+        assertEquals(0.50f, p2[0][0], eps)
+        assertEquals(0.50f * 0.42f, p2[0][2], eps)
+
+        // Disabled gradient strip remains disabled
+        val (en3, p3) = ctrl.applyToGradientLight(enabled = false, points = pts, isRearLight = true, hasAnyRearLight = true, cfg = cfg)
+        assertFalse(en3)
+        assertSame(pts, p3)
+    }
+
+    @Test
+    fun configCodecRoundTripsAndClampsIntermissionSettings() {
+        val src = Prefs(InMemorySharedPreferences()).apply {
+            intermissionEnabled = true
+            intermissionDelaySec = 14
+            intermissionBrightness = 0.45f
+            intermissionZone = IntermissionConfig.ZONE_ALL
+        }
+        val exported = ConfigCodec.exportJson(src)
+        val im = exported.getJSONObject("intermission")
+        assertTrue(im.getBoolean("enabled"))
+        assertEquals(14, im.getInt("delaySec"))
+        assertEquals(0.45, im.getDouble("brightness"), 1e-4)
+        assertEquals("all", im.getString("zone"))
+
+        val dst = Prefs(InMemorySharedPreferences())
+        val res = ConfigCodec.importJson(exported, dst)
+        assertTrue("intermission.enabled" in res.appliedKeys)
+        assertTrue(dst.intermissionEnabled)
+        assertEquals(14, dst.intermissionDelaySec)
+        assertEquals(0.45f, dst.intermissionBrightness, eps)
+        assertEquals("all", dst.intermissionZone)
+
+        // Out-of-range values clamp safely and invalid zone is ignored
+        val clamped = JSONObject().put(
+            "intermission",
+            JSONObject().put("enabled", false).put("delaySec", 999).put("brightness", 2.5).put("zone", "roof"),
+        )
+        ConfigCodec.importJson(clamped, dst)
+        assertFalse(dst.intermissionEnabled)
+        assertEquals(IntermissionConfig.MAX_DELAY_SEC, dst.intermissionDelaySec)
+        assertEquals(IntermissionConfig.MAX_BRIGHTNESS, dst.intermissionBrightness, eps)
+        assertEquals("all", dst.intermissionZone)
     }
 }

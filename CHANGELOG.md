@@ -2,17 +2,23 @@
 
 All notable changes to **AmbiHue Sync** are documented in this file.
 
-## [Unreleased]
+## [v0.9.0]
 
 ### Added
+- **Intermission mode ("Mode Entracte", `Tuning.kt`, `SyncService.kt`, `Prefs.kt`):** automatically detects frozen TV frames (e.g. a paused movie) against the last motion anchor (tolerating minor compression/dithering jitter without false positives on slow fades or stale reads) and smoothly ramps selected lights to a warm 2700K glow over 1.5 s, returning to live Ambilight sync within 0.5 s as soon as playback resumes or the feature is paused.
+- **Rear-sofa zone targeting & zero-allocation hot path:** targets rear sofa lights (`y < 0.25`) by default (gracefully falling back to all lights if an area has no rear lights), or all enabled lights, while respecting disabled-light overrides, verbatim Hue names, and reusable buffers in the 25 Hz loop.
+- **Quick pause/enable UI & settings (`index.html`, `WebConfig.kt`, `LiveVisualizer.kt`):** added a one-tap **Intermission mode** (*Pause / Enable*) quick control on the *Home* status card, warm live status indicators (including *Salon 2.5D*), collapsible settings in *Colours* (frozen delay `3–60 s`, warm brightness `10–80%`, zone *Rear sofa* / *All lights* with inline `i` tooltips), API fields on `/api/state`, `/api/settings`, `/api/live`, and `/api/diagnostics`, and JSON export/import persistence.
 - **Built-in `Ambilight Max` preset (`Tuning.kt`):** high-punch preset (`145%` colour brightness, `85%` white brightness, `135%` saturation, `1.1` gamma, `150 ms` smoothing, `30%` scene cut) matching the brightness and responsiveness of the TV's built-in Ambilight.
-- **Inline `i` tooltips in the *Colours* tab (`index.html`):** accessible tap-to-toggle explanations on every colour, OLED black-floor, night-mode, and fine-tuning control (bilingual FR/EN, zero `.innerHTML`, Trusted Types safe).
+- **Inline `i` tooltips in the *Colours* tab (`index.html`):** accessible tap-to-toggle explanations on every colour, OLED black-floor, night-mode, intermission, and fine-tuning control (bilingual FR/EN, zero `.innerHTML`, Trusted Types safe).
 - **Cross-platform `build.sh`:** auto-detects JDK 17/21, Android SDK, and Windows SSL truststore (`Windows-ROOT`) under Git Bash and Linux, matching `philips-button-mapper`.
 
 ### Fixed
 - **Graceful local TV JointSpace restarts (`JointSpace.kt`, `SyncService.kt`):** distinguishes loopback `127.0.0.1:1926` `ConnectException` (when Philips `org.droidtv.xtv` restarts in the background) from real network errors, staying calmly in `WAITING` for up to 60 s with fast fixed `2 s` retries and checking `tv.topology()` before querying the Hue Bridge.
 - **Salon 2.5D visualizer (`index.html`):** displays all 8 idle grey placeholder bulbs across all 4 views when sync is inactive, applies perceptual sRGB display lift + additive `mix-blend-mode: screen` glow so gamma-compressed/white-capped Hue bulbs glow in their true vivid colours instead of looking black, and aligns TV & rear 4-spot fixtures with real-room left/right orientation.
 - **Build & suite alignment:** unified `build-apk.ps1`, `build.sh`, `build.yml`, and OSS docs across the Philips Google TV suite (`ambihue-sync` & `philips-button-mapper`), and hardened `WebConfigIntegrationTest` raw socket reads against Windows Winsock RST-on-429-close.
+
+### Tests
+- Expanded suite to **100/100** passing unit and integration tests covering `IntermissionController` frozen-frame detection, slow-fade rejection, smooth ramp-in/ramp-out, rear/all zone targeting, gradient strip blending, JSON backup round-trips, `/api/*` endpoints, and local TV restart recovery.
 
 ## [v0.8.1]
 

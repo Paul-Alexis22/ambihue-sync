@@ -395,6 +395,15 @@ class LiveVisualizerTest {
         }
     }
 
+    @Test
+    fun toJsonReportsIntermissionActiveOnlyWhileSyncing() {
+        val viz = LiveVisualizer(nanoClock = { 0L }, wallClockMs = { 1000L })
+        assertFalse(viz.toJson("SYNCING").getBoolean("intermissionActive"))
+        assertTrue(viz.toJson("SYNCING", intermissionActive = true).getBoolean("intermissionActive"))
+        assertFalse(viz.toJson("IDLE", intermissionActive = true).getBoolean("intermissionActive"))
+        assertFalse(viz.toJson("WAITING", intermissionActive = true).getBoolean("intermissionActive"))
+    }
+
     private fun jsonIntList(arr: JSONArray): List<Int> =
         (0 until arr.length()).map { arr.getInt(it) }
 }
